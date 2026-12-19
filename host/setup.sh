@@ -15,10 +15,10 @@ if [[ $REPO != /opt/mc-lan ]]; then
 fi
 
 apt-get update
-apt-get install -y docker.io docker-compose-v2 unattended-upgrades git
+apt-get install -y docker.io docker-compose-v2 unattended-upgrades git python3
 systemctl enable --now docker
 
-mkdir -p /srv/mc /mnt/mcbackup
+mkdir -p /srv/mc /mnt/mcbackup /var/lib/mc-lan/site
 chmod +x "$REPO"/bin/*
 
 if [[ ! -f $REPO/.env ]]; then

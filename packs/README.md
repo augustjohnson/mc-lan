@@ -37,9 +37,10 @@ download links.
 
 ## Hosting the file
 
-Either keep it in this folder (the server sees it as `/packs/copper-v1.mrpack`)
-or upload it to a web host and set `COPPER_PACK` to the https URL. Players can
-import from the same URL in Prism.
+Keep it in this folder. The server reads it as `/packs/copper-v1.mrpack`, and
+the status page publishes it at `http://mc.lan/packs/copper-v1.mrpack` for
+Prism imports. You can also upload it to another web host and set
+`COPPER_PACK` to that https URL.
 
 A `.mrpack` is a list of mod names and download links. It holds no mod files,
 no passwords, and nothing about the players, so publishing it is fine. Keep a

@@ -4,6 +4,8 @@ Self-healing Minecraft Java servers for a home LAN. One box, always on,
 no babysitting.
 
 - **copper.lan**: Create plus vanilla-style furniture, creative mode.
+- **http://mc.lan**: status page with who's playing, uptime, backups,
+  player stats, and modpack download links.
 - More servers later (see [roadmap](#roadmap)).
 
 ## How it works
@@ -31,6 +33,7 @@ compose.yaml          the servers
 .env.example          private settings template (.env is git-ignored)
 bin/mc-reconcile      hourly: pull, sync host files, compose up
 bin/mc-backup         nightly: daily and monthly world backups
+bin/mc-status         every 5 min: writes the http://mc.lan status page
 host/setup.sh         one-time bootstrap for a fresh Ubuntu box
 host/cron.d/          cron jobs (installed by mc-reconcile)
 host/apt/             automatic update settings (installed by mc-reconcile)
@@ -68,6 +71,6 @@ the router's own config.
 
 - `mc.lan`: Paper with Multiverse (dirt survival, sand creative, grass superflat),
   claims and rollback (GriefPrevention, CoreProtect), ViaVersion.
-- Web maps and stats (BlueMap, Plan) and a small landing page.
+- Web maps (BlueMap) linked from the status page.
 
 See [docs/decisions.md](docs/decisions.md) for the reasoning behind each choice.

@@ -11,6 +11,18 @@ All commands run on the box from `/opt/mc-lan` with sudo.
 | Server log | `docker logs -f copper` |
 | Server console | `docker exec -it copper rcon-cli` |
 | Who connected where | `docker logs router` |
+| Status page | http://mc.lan, or regenerate now with `sudo bin/mc-status` |
+
+## Status page
+
+`bin/mc-status` runs every 5 minutes and writes `/var/lib/mc-lan/site`,
+which the `site` container serves on port 80. It reads only what the servers
+already produce: container state, the RCON `list` command, each world's
+`stats/*.json`, and the newest backup. It also copies `packs/*.mrpack` to
+`http://mc.lan/packs/` for Prism imports.
+
+The page shows usernames, so keep port 80 off the internet (no port forward
+on the router).
 
 ## Changing things
 
@@ -52,4 +64,5 @@ Delete `copper.broken` once the restored world looks right.
 2. Add `newname.lan=newname:25565` to the router's `MAPPING`.
 3. Add a `config domain` entry on OpenWrt (see `openwrt/dhcp.example`).
 
-Backups pick up the new server automatically.
+Backups and the status page pick up the new server automatically. Folders
+under `/srv/mc` with a dot in the name (like `copper.broken`) are ignored by both.

@@ -43,9 +43,18 @@ Short record of what was chosen and why. Simplicity and reliability win ties.
   monthly forever via hard links. The script refuses to run if the drive isn't
   mounted, so it never fills the system disk.
 
+## Status page
+
+- **Static HTML regenerated every 5 minutes, served by Caddy.** No app, no
+  database. A Python script (standard library only, so nothing to install)
+  reads container state, RCON `list`, vanilla stats files, and the backup
+  folder. If the script breaks, the last page stays up.
+- **The site also hosts the modpack files** at `http://mc.lan/packs/`, so
+  players import from a LAN URL.
+
 ## Deferred
 
 - **Paper with Multiverse, GriefPrevention, CoreProtect, LuckPerms, ViaVersion**
   for vanilla worlds (dirt, sand, grass) at `mc.lan`.
-- **Maps and stats** (BlueMap, Plan) and a landing page.
+- **Maps** (BlueMap), linked from the status page.
 - **Packwiz** for automatic client mod sync, if re-importing packs gets old.

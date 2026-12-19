@@ -10,6 +10,12 @@ config host
 	option mac '00:00:00:00:00:00'
 	option ip '192.168.1.50'
 
+# The status page (http://mc.lan). Minecraft on this name lands on the
+# router's default server.
+config domain
+	option name 'mc.lan'
+	option ip '192.168.1.50'
+
 # One entry per server name.
 config domain
 	option name 'copper.lan'
