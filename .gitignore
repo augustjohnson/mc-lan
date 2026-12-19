@@ -1,0 +1,6 @@
+# Private: passwords and player names. Never commit.
+.env
+
+# Server data lives in /srv/mc, but guard against a local data folder anyway.
+data/
+*.log

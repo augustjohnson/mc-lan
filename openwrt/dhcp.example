@@ -1,0 +1,16 @@
+# Additions to /etc/config/dhcp on the OpenWrt router.
+# Replace the MAC and IP with the server's, then:  /etc/init.d/dnsmasq restart
+#
+# Every name points at the same address. mc-router reads the name the player
+# typed and picks the server, so no ports or SRV records are needed.
+
+# Fixed address for the server box.
+config host
+	option name 'mc-lan'
+	option mac '00:00:00:00:00:00'
+	option ip '192.168.1.50'
+
+# One entry per server name.
+config domain
+	option name 'copper.lan'
+	option ip '192.168.1.50'

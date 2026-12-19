@@ -1,0 +1,9 @@
+// Installed to /etc/apt/apt.conf.d/ by bin/mc-reconcile. Edit the repo copy.
+// Ubuntu's 50unattended-upgrades already allows security updates; this adds
+// regular updates and reboots on its own when an update needs it.
+Unattended-Upgrade::Allowed-Origins {
+  "${distro_id}:${distro_codename}-updates";
+};
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-Time "04:00";

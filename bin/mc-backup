@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Nightly (from /etc/cron.d/mc-lan): back up every server to the USB drive.
+#
+#   daily/    one archive per server per day, only if something changed.
+#             Kept for KEEP_DAYS (default 60).
+#   monthly/  on the last day of the month, each server's newest daily from
+#             that month is hard-linked here. No extra space, kept forever.
+#
+# Every folder under MC_DATA is a server, and its container has the same name.
+# Restore steps: docs/operations.md
+set -uo pipefail
+
+DATA=${MC_DATA:-/srv/mc}
+DEST=${MC_BACKUP:-/mnt/mcbackup}
+KEEP_DAYS=${MC_KEEP_DAYS:-60}
+today=$(date +%F)
+month=$(date +%Y-%m)
+status=0
+
+log() { echo "mc-backup: $*"; }
+rcon() { docker exec "$1" rcon-cli "${@:2}" >/dev/null 2>&1 || true; }
+
+# Never write backups onto the system disk because the drive fell off.
+if ! mountpoint -q "$DEST"; then
+  log "ERROR: $DEST is not mounted; skipping backups"
+  exit 1
+fi
+mkdir -p "$DEST/daily" "$DEST/monthly"
+
+shopt -s nullglob
+servers=()
+for dir in "$DATA"/*/; do servers+=("$(basename "$dir")"); done
+
+for name in "${servers[@]}"; do
+  src="$DATA/$name"
+  mark="$DEST/.$name.last"
+
+  # Skip if nothing but logs changed since the last backup.
+  if [[ -e $mark ]] && [[ -z $(find "$src" \
+      \( -path "$src/logs" -o -path "$src/crash-reports" \) -prune \
+      -o -type f -newer "$mark" -print -quit) ]]; then
+    log "$name: unchanged"
+    continue
+  fi
+
+  running=$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null || echo false)
+  if [[ $running == true ]]; then
+    rcon "$name" save-off
+    rcon "$name" save-all flush
+  fi
+
+  out="$DEST/daily/$name-$today.tar.gz"
+  touch "$mark.next"
+  if tar -czf "$out.partial" -C "$DATA" \
+      --exclude="$name/logs" --exclude="$name/crash-reports" "$name"; then
+    mv "$out.partial" "$out"
+    mv "$mark.next" "$mark"
+    log "$name: wrote $out"
+  else
+    rm -f "$out.partial" "$mark.next"
+    log "ERROR: $name: archive failed"
+    status=1
+  fi
+
+  if [[ $running == true ]]; then
+    rcon "$name" save-on
+  fi
+done
+
+# Last day of the month: promote each server's newest daily from this month.
+if [[ $(date -d tomorrow +%d) == 01 ]]; then
+  for name in "${servers[@]}"; do
+    dailies=("$DEST/daily/$name-$month-"*.tar.gz)
+    if (( ${#dailies[@]} )); then
+      ln -f "${dailies[-1]}" "$DEST/monthly/"
+      log "$name: monthly $(basename "${dailies[-1]}")"
+    fi
+  done
+fi
+
+# Dailies age out. Monthly hard links keep their data alive.
+find "$DEST/daily" -name '*.tar.gz' -mtime +"$KEEP_DAYS" -delete
+
+exit "$status"

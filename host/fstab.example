@@ -1,0 +1,10 @@
+# Line to add to /etc/fstab for the USB backup drive.
+#
+# 1. Plug the drive in and find it:   lsblk -f
+# 2. Format it ext4 (erases it!):     sudo mkfs.ext4 -L mcbackup /dev/sdX1
+# 3. Get its UUID:                    lsblk -f   (or: blkid /dev/sdX1)
+# 4. Add the line below with that UUID, then:  sudo mount -a
+#
+# nofail: the box still boots if the drive is unplugged. mc-backup checks
+# that the drive is mounted and refuses to write to the system disk.
+UUID=00000000-0000-0000-0000-000000000000  /mnt/mcbackup  ext4  defaults,nofail,x-systemd.device-timeout=10s  0  2

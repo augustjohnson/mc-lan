@@ -1,0 +1,51 @@
+# Decisions
+
+Short record of what was chosen and why. Simplicity and reliability win ties.
+
+## Platform
+
+- **Ubuntu Server LTS, packages from the Ubuntu archive only.** unattended-upgrades
+  patches everything, including Docker, and reboots at 04:00 when needed.
+- **BIOS "Restore on AC Power Loss" set to Power On.** With Docker's restart
+  policy, the box recovers from outages by itself.
+- **Docker, using itzg images.** They pick the right Java, install loaders and
+  modpacks, and include RCON. Image tag `java21` because Minecraft 1.21.1 and
+  NeoForge expect Java 21.
+
+## Configuration
+
+- **Public repo, pulled hourly; the box only reads.** No credentials on the box.
+  A failed pull is harmless. Anyone who can push here controls the box, so the
+  GitHub account uses 2FA and the default branch is protected.
+- **Private details only in `.env`.** Passwords, usernames and the whitelist
+  never enter git.
+- **Host config files live in the repo** and are copied into place by the
+  reconcile job, so the box's cron and update settings can't drift.
+
+## Servers
+
+- **mc-router on port 25565, routing by hostname.** Players type a name
+  (`copper.lan`), not a port. It also shows how DNS and hostname routing work.
+  Static mappings only: no Docker socket, no auto-sleep.
+- **copper: Create on NeoForge 1.21.1, pinned.** Official Create releases are
+  NeoForge-only on 1.21.1. Mods don't keep up with new Minecraft versions, so
+  this server never auto-upgrades.
+- **Creative and peaceful, forced for everyone.** Kids build without operator
+  rights, so nobody has `/kill` or `/fill` over anyone else.
+- **One `.mrpack` defines the server and every client.** Built and edited in
+  Prism, versioned by filename, so server and clients can't drift.
+- **Images update only on `docker compose pull`.** Nothing changes versions
+  behind your back.
+
+## Backups
+
+- **Plain `tar` and cron to a USB drive.** Daily if changed (kept 60 days),
+  monthly forever via hard links. The script refuses to run if the drive isn't
+  mounted, so it never fills the system disk.
+
+## Deferred
+
+- **Paper with Multiverse, GriefPrevention, CoreProtect, LuckPerms, ViaVersion**
+  for vanilla worlds (dirt, sand, grass) at `mc.lan`.
+- **Maps and stats** (BlueMap, Plan) and a landing page.
+- **Packwiz** for automatic client mod sync, if re-importing packs gets old.

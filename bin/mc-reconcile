@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Hourly (from /etc/cron.d/mc-lan): pull the repo, keep the host files this
+# repo owns in sync, and bring the containers to the state in compose.yaml.
+#
+# A failed pull is not fatal: the box keeps running its last good checkout.
+set -uo pipefail
+
+REPO=${MC_REPO:-/opt/mc-lan}
+log() { echo "mc-reconcile: $*"; }
+
+cd "$REPO" || { log "ERROR: no repo at $REPO"; exit 1; }
+
+if ! git pull --ff-only --quiet; then
+  log "WARN: git pull failed; continuing with the current checkout"
+fi
+
+# Installed as copies, not symlinks, because cron and apt are picky about
+# file ownership. Only rewritten when the repo copy changes.
+sync_file() {
+  if ! cmp -s "$1" "$2"; then
+    install -m 0644 "$1" "$2" && log "updated $2"
+  fi
+}
+sync_file host/cron.d/mc-lan /etc/cron.d/mc-lan
+sync_file host/apt/20auto-upgrades /etc/apt/apt.conf.d/20auto-upgrades
+sync_file host/apt/52unattended-upgrades-local /etc/apt/apt.conf.d/52unattended-upgrades-local
+
+if [[ ! -f .env ]]; then
+  log "ERROR: $REPO/.env is missing; run host/setup.sh"
+  exit 1
+fi
+
+docker compose up -d --remove-orphans --quiet-pull

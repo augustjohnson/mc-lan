@@ -1,0 +1,51 @@
+# mc-lan: Minecraft servers for the house LAN.
+#
+# Everything private (passwords, player names, pack location) comes from .env,
+# which is git-ignored. Copy .env.example to .env to start.
+#
+# The hourly reconcile job runs `docker compose up -d` against this file, so
+# whatever is committed here is what the box runs.
+
+name: mc-lan
+
+services:
+  # One port, many servers: routes players by the hostname they typed.
+  router:
+    image: itzg/mc-router
+    container_name: router
+    restart: unless-stopped
+    ports:
+      - "25565:25565"
+    environment:
+      MAPPING: |
+        copper.lan=copper:25565
+      # Bare IP or any unknown name lands here.
+      DEFAULT: copper:25565
+
+  # copper.lan: Create + furniture, creative, pinned to Minecraft 1.21.1 / NeoForge.
+  # The modpack file decides the Minecraft version, loader and mods.
+  copper:
+    image: itzg/minecraft-server:java21
+    container_name: copper
+    restart: unless-stopped
+    stop_grace_period: 2m
+    environment:
+      EULA: "TRUE"
+      TYPE: MODRINTH
+      MODRINTH_MODPACK: ${COPPER_PACK:?set COPPER_PACK in .env}
+      MEMORY: 6G
+      MOTD: "copper.lan - Create & furniture"
+      MODE: creative
+      FORCE_GAMEMODE: "true"
+      DIFFICULTY: peaceful
+      VIEW_DISTANCE: "10"
+      SIMULATION_DISTANCE: "6"
+      ENABLE_WHITELIST: ${ENABLE_WHITELIST:-true}
+      WHITELIST: ${WHITELIST:-}
+      OPS: ${OPS:-}
+      ENABLE_RCON: "true"
+      RCON_PASSWORD: ${RCON_PASSWORD:?set RCON_PASSWORD in .env}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ${MC_DATA:-/srv/mc}/copper:/data
+      - ./packs:/packs:ro

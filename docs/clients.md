@@ -1,0 +1,26 @@
+# Setting up a player's computer
+
+Players use [Prism Launcher](https://prismlauncher.org/). One instance per
+server, named after the server, is the only rule to learn: pick the instance
+with the server's name.
+
+## copper.lan
+
+1. Prism: Add Instance, Import, then choose the `copper-vN.mrpack` file (or paste its URL).
+2. Rename the instance `copper.lan`.
+3. Settings: give it 4 to 6 GB of memory (Create likes memory).
+4. Launch, open Multiplayer, Add Server, address `copper.lan`.
+
+When the pack gets a new version, import the new file and delete the old
+instance (worlds live on the server, so nothing is lost).
+
+Players can add client-only extras (shaders, minimaps) to their own instance.
+The server doesn't care.
+
+## If it won't connect
+
+- "Unknown host": the computer isn't using the house router for DNS. Check
+  with `nslookup copper.lan`.
+- "Incompatible" or "mismatched mods": the instance is on an older pack.
+  Import the current one.
+- "You are not white-listed": add the username to `WHITELIST` in the box's `.env`.

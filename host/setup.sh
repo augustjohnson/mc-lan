@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# One-time bootstrap for a fresh Ubuntu Server LTS install. Safe to re-run.
+#
+#   sudo git clone https://github.com/augustjohnson/mc-lan.git /opt/mc-lan
+#   sudo /opt/mc-lan/host/setup.sh
+#
+# Uses only packages from the Ubuntu archive, so unattended-upgrades keeps
+# them patched.
+set -euo pipefail
+
+[[ $EUID -eq 0 ]] || { echo "run with sudo"; exit 1; }
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+if [[ $REPO != /opt/mc-lan ]]; then
+  echo "note: cron expects the repo at /opt/mc-lan (found $REPO)"
+fi
+
+apt-get update
+apt-get install -y docker.io docker-compose-v2 unattended-upgrades git
+systemctl enable --now docker
+
+mkdir -p /srv/mc /mnt/mcbackup
+chmod +x "$REPO"/bin/*
+
+if [[ ! -f $REPO/.env ]]; then
+  install -m 0600 "$REPO/.env.example" "$REPO/.env"
+  pw=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32)
+  sed -i "s/^RCON_PASSWORD=.*/RCON_PASSWORD=$pw/" "$REPO/.env"
+  echo
+  echo "Created $REPO/.env with a generated RCON password."
+  echo "Next: add usernames to WHITELIST in .env, put the modpack in"
+  echo "packs/ (see packs/README.md), then run: sudo $REPO/bin/mc-reconcile"
+  exit 0
+fi
+
+"$REPO/bin/mc-reconcile"
