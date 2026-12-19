@@ -49,3 +49,14 @@ services:
     volumes:
       - ${MC_DATA:-/srv/mc}/copper:/data
       - ./packs:/packs:ro
+
+  # http://mc.lan: static status page written by bin/mc-status every 5 minutes.
+  site:
+    image: caddy:2
+    container_name: site
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    command: caddy file-server --root /srv --listen :80
+    volumes:
+      - /var/lib/mc-lan/site:/srv:ro

@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Write the http://mc.lan status page from what the servers already produce.
+
+Runs every 5 minutes from /etc/cron.d/mc-lan. Standard library only.
+
+For each server folder under MC_DATA (the container has the same name):
+  - container state and health (docker inspect)
+  - players online (RCON `list`)
+  - world size, and per-player stats from the world's stats/*.json
+  - newest backup on the USB drive
+Also copies packs/*.mrpack so players can import them from http://mc.lan/packs/.
+
+Folders with a dot in the name (like copper.broken during a restore) are ignored.
+"""
+import glob
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from datetime import datetime, timezone
+
+DATA = os.environ.get("MC_DATA", "/srv/mc")
+BACKUP = os.environ.get("MC_BACKUP", "/mnt/mcbackup")
+OUT = os.environ.get("MC_SITE", "/var/lib/mc-lan/site")
+REPO = os.environ.get("MC_REPO", "/opt/mc-lan")
+
+LIST_RE = re.compile(r"There are (\d+) of a max of (\d+) players online:?\s*(.*)")
+
+
+def run(*cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=15).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def container(name):
+    try:
+        state = json.loads(run("docker", "inspect", name))[0]["State"]
+    except (ValueError, IndexError, KeyError, TypeError):
+        return {"running": False, "health": None, "started": None}
+    return {
+        "running": state.get("Running", False),
+        "health": (state.get("Health") or {}).get("Status"),
+        "started": state.get("StartedAt"),
+    }
+
+
+def players_online(name):
+    m = LIST_RE.search(run("docker", "exec", name, "rcon-cli", "list"))
+    if not m:
+        return None
+    names = [n.strip() for n in m.group(3).split(",") if n.strip()]
+    return int(m.group(1)), int(m.group(2)), names
+
+
+def read_props(path):
+    props = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if "=" in line and not line.startswith("#"):
+                    key, value = line.rstrip("\n").split("=", 1)
+                    props[key] = value
+    except OSError:
+        pass
+    return props
+
+
+def dir_size(path):
+    total = 0
+    for root, _, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return total
+
+
+def player_stats(server_dir, world):
+    names = {}
+    try:
+        with open(os.path.join(server_dir, "usercache.json"), encoding="utf-8") as f:
+            names = {e["uuid"]: e["name"] for e in json.load(f)}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    rows = []
+    for path in glob.glob(os.path.join(server_dir, world, "stats", "*.json")):
+        uuid = os.path.basename(path)[: -len(".json")]
+        try:
+            with open(path, encoding="utf-8") as f:
+                custom = json.load(f)["stats"].get("minecraft:custom", {})
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        ticks = custom.get("minecraft:play_time", custom.get("minecraft:play_one_minute", 0))
+        cm = sum(custom.get(f"minecraft:{k}_one_cm", 0) for k in ("walk", "sprint", "fly", "swim"))
+        rows.append({
+            "name": names.get(uuid, uuid[:8]),
+            "hours": ticks / 20 / 3600,
+            "km": cm / 100_000,
+            "jumps": custom.get("minecraft:jump", 0),
+        })
+    return sorted(rows, key=lambda r: r["hours"], reverse=True)
+
+
+def last_backup(name):
+    files = glob.glob(os.path.join(BACKUP, "daily", f"{name}-*.tar.gz"))
+    return max((os.path.getmtime(f) for f in files), default=None)
+
+
+def ago(seconds):
+    if seconds is None:
+        return "never"
+    seconds = max(0, int(seconds))
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if seconds >= size:
+            n = seconds // size
+            return f"{n} {unit}{'s' if n != 1 else ''}"
+    return "just now"
+
+
+def backup_text(seconds):
+    if seconds is None:
+        return "never"
+    text = ago(seconds)
+    return text if text == "just now" else f"{text} ago"
+
+
+def since_iso(stamp):
+    try:
+        started = datetime.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+    return (datetime.now(timezone.utc) - started).total_seconds()
+
+
+def human_bytes(n):
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024:
+            return f"{n:.0f} {unit}"
+        n /= 1024
+    return f"{n:.1f} TB"
+
+
+def gather(name):
+    server_dir = os.path.join(DATA, name)
+    props = read_props(os.path.join(server_dir, "server.properties"))
+    world = props.get("level-name", "world")
+    state = container(name)
+    online = players_online(name) if state["running"] else None
+    if not state["running"]:
+        status = "offline"
+    elif state["health"] in (None, "healthy"):
+        status = "online"
+    else:
+        status = state["health"]  # "starting" or "unhealthy"
+    backup = last_backup(name)
+    return {
+        "name": name,
+        "motd": props.get("motd", ""),
+        "status": status,
+        "online": online,
+        "uptime": since_iso(state["started"]) if state["running"] else None,
+        "size": dir_size(os.path.join(server_dir, world)),
+        "backup_ago": None if backup is None else time.time() - backup,
+        "stats": player_stats(server_dir, world),
+    }
+
+
+def publish_packs():
+    dest = os.path.join(OUT, "packs")
+    os.makedirs(dest, exist_ok=True)
+    packs = []
+    for src in sorted(glob.glob(os.path.join(REPO, "packs", "*.mrpack"))):
+        target = os.path.join(dest, os.path.basename(src))
+        if not os.path.exists(target) or os.path.getmtime(src) > os.path.getmtime(target):
+            shutil.copy2(src, target)
+        packs.append(os.path.basename(src))
+    return packs
+
+
+def render(servers, packs):
+    e = html.escape
+    cards = []
+    for s in servers:
+        if s["online"]:
+            count, cap, names = s["online"]
+            who = f"{count} / {cap}" + (f": {e(', '.join(names))}" if names else "")
+        else:
+            who = "-"
+        rows = "".join(
+            f"<tr><td>{e(r['name'])}</td><td>{r['hours']:.1f}</td>"
+            f"<td>{r['km']:.1f}</td><td>{r['jumps']:,}</td></tr>"
+            for r in s["stats"][:10]
+        ) or '<tr><td colspan="4">No one has played yet.</td></tr>'
+        cards.append(f"""
+  <section class="card">
+    <h2><span class="dot {e(s['status'])}"></span>{e(s['name'])}.lan</h2>
+    <p class="motd">{e(s['motd'])}</p>
+    <dl>
+      <dt>Status</dt><dd>{e(s['status'])}</dd>
+      <dt>Playing now</dt><dd>{who}</dd>
+      <dt>Up for</dt><dd>{ago(s['uptime']) if s['uptime'] is not None else '-'}</dd>
+      <dt>World size</dt><dd>{human_bytes(s['size'])}</dd>
+      <dt>Last backup</dt><dd>{backup_text(s['backup_ago'])}</dd>
+    </dl>
+    <table>
+      <thead><tr><th>Player</th><th>Hours</th><th>km traveled</th><th>Jumps</th></tr></thead>
+      <tbody>{rows}</tbody>
+    </table>
+  </section>""")
+    pack_links = "".join(
+        f'<li><a href="packs/{e(p)}">{e(p)}</a></li>' for p in packs
+    ) or "<li>No packs published yet.</li>"
+    updated = datetime.now().strftime("%Y-%m-%d %H:%M")
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="60">
+<title>mc.lan</title>
+<style>
+  :root {{ color-scheme: light dark; --bg:#f4f1ea; --fg:#2b2620; --card:#fff; --muted:#7a7166; --line:#e3ddd2; }}
+  @media (prefers-color-scheme: dark) {{ :root {{ --bg:#1c1a17; --fg:#ece6dc; --card:#26231f; --muted:#a39a8e; --line:#3a352f; }} }}
+  body {{ margin:0; font:16px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--fg); }}
+  main {{ max-width:960px; margin:0 auto; padding:24px 16px 48px; }}
+  h1 {{ margin:0 0 4px; font-size:28px; }}
+  .sub {{ color:var(--muted); margin:0 0 24px; }}
+  .grid {{ display:grid; gap:16px; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); }}
+  .card {{ background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 20px; }}
+  .card h2 {{ margin:0; font-size:20px; display:flex; align-items:center; gap:8px; }}
+  .motd {{ color:var(--muted); margin:2px 0 12px; }}
+  .dot {{ width:10px; height:10px; border-radius:50%; background:#9b9389; }}
+  .dot.online {{ background:#3f9b4f; }} .dot.starting {{ background:#d9a02b; }} .dot.unhealthy {{ background:#c9483c; }}
+  dl {{ display:grid; grid-template-columns:auto 1fr; gap:2px 12px; margin:0 0 12px; }}
+  dt {{ color:var(--muted); }} dd {{ margin:0; }}
+  table {{ width:100%; border-collapse:collapse; font-size:14px; }}
+  th, td {{ text-align:left; padding:4px 0; border-top:1px solid var(--line); }}
+  th {{ color:var(--muted); font-weight:500; }}
+  td:not(:first-child), th:not(:first-child) {{ text-align:right; }}
+  footer {{ color:var(--muted); font-size:14px; margin-top:24px; }}
+</style>
+</head>
+<body>
+<main>
+  <h1>mc.lan</h1>
+  <p class="sub">Servers on the house network. Join from Prism using the server's name.</p>
+  <div class="grid">{''.join(cards) or '<p>No servers yet.</p>'}
+  </div>
+  <section class="card" style="margin-top:16px">
+    <h2>Modpacks</h2>
+    <p class="motd">In Prism: Add Instance, Import, then paste the link.</p>
+    <ul>{pack_links}</ul>
+  </section>
+  <footer>Updated {updated}. Refreshes every minute; data updates every 5 minutes.</footer>
+</main>
+</body>
+</html>
+"""
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    names = sorted(
+        d for d in os.listdir(DATA)
+        if "." not in d and os.path.isdir(os.path.join(DATA, d))
+    ) if os.path.isdir(DATA) else []
+    page = render([gather(n) for n in names], publish_packs())
+    tmp = os.path.join(OUT, "index.html.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(page)
+    os.replace(tmp, os.path.join(OUT, "index.html"))
+
+
+if __name__ == "__main__":
+    main()

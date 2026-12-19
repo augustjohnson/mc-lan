@@ -29,7 +29,11 @@ mkdir -p "$DEST/daily" "$DEST/monthly"
 
 shopt -s nullglob
 servers=()
-for dir in "$DATA"/*/; do servers+=("$(basename "$dir")"); done
+for dir in "$DATA"/*/; do
+  name=$(basename "$dir")
+  # Folders with a dot (like copper.broken during a restore) are not servers.
+  [[ $name == *.* ]] || servers+=("$name")
+done
 
 for name in "${servers[@]}"; do
   src="$DATA/$name"

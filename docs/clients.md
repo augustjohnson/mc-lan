@@ -6,7 +6,8 @@ with the server's name.
 
 ## copper.lan
 
-1. Prism: Add Instance, Import, then choose the `copper-vN.mrpack` file (or paste its URL).
+1. Prism: Add Instance, Import, then paste the pack link from http://mc.lan
+   (for example `http://mc.lan/packs/copper-v1.mrpack`).
 2. Rename the instance `copper.lan`.
 3. Settings: give it 4 to 6 GB of memory (Create likes memory).
 4. Launch, open Multiplayer, Add Server, address `copper.lan`.
