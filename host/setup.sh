@@ -23,12 +23,13 @@ chmod +x "$REPO"/bin/*
 
 if [[ ! -f $REPO/.env ]]; then
   install -m 0600 "$REPO/.env.example" "$REPO/.env"
-  pw=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32)
+  # Not `tr </dev/urandom | head`: under pipefail, tr's SIGPIPE aborts the script.
+  pw=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
   sed -i "s/^RCON_PASSWORD=.*/RCON_PASSWORD=$pw/" "$REPO/.env"
   echo
   echo "Created $REPO/.env with a generated RCON password."
-  echo "Next: add usernames to WHITELIST in .env, put the modpack in"
-  echo "packs/ (see packs/README.md), then run: sudo $REPO/bin/mc-reconcile"
+  echo "Next: add usernames to WHITELIST in .env, then run:"
+  echo "  sudo $REPO/bin/mc-reconcile"
   exit 0
 fi
 
