@@ -11,6 +11,7 @@ All commands run on the box from `/opt/mc-lan` with sudo.
 | Server log | `docker logs -f copper` |
 | Server console | `docker exec -it copper rcon-cli` |
 | Who connected where | `docker logs router` |
+| LAN games list announcement | `docker logs lan-ad` |
 | Status page | http://mc.lan, or regenerate now with `sudo bin/mc-status` |
 
 ## Status page
@@ -63,6 +64,11 @@ Delete `copper.broken` once the restored world looks right.
 1. Add a service to `compose.yaml` (copy `copper`, change the name, data path and settings).
 2. Add `newname.lan=newname:25565` to the router's `MAPPING`.
 3. Add a `config domain` entry on OpenWrt (see `openwrt/dhcp.example`).
+4. Pack: add `server = newname.lan` to its mod list so the address is pre-filled.
+
+`lan-ad` advertises only the router's `DEFAULT` server. A click in the LAN
+list joins by bare IP, which carries no hostname, so mc-router can't tell
+servers apart. Advertising a second server would need its own port.
 
 Backups and the status page pick up the new server automatically. Folders
 under `/srv/mc` with a dot in the name (like `copper.broken`) are ignored by both.

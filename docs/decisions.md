@@ -30,6 +30,12 @@ Short record of what was chosen and why. Simplicity and reliability win ties.
 - **copper: Create on NeoForge 1.21.1, pinned.** Official Create releases are
   NeoForge-only on 1.21.1. Mods don't keep up with new Minecraft versions, so
   this server never auto-upgrades.
+- **Advertised in the LAN games list by a separate `lan-ad` container.**
+  The servers' own announcements stay inside Docker's network, so a tiny
+  script on the host network sends the same message an "Open to LAN" world
+  does. Only the default server, since a LAN click joins by IP, not name.
+- **Packs pre-fill the Multiplayer list** with the server's name
+  (`servers.dat` in `client-overrides`), so nobody types an address.
 - **Creative and peaceful, forced for everyone.** Kids build without operator
   rights, so nobody has `/kill` or `/fill` over anyone else.
 - **One `.mrpack` defines the server and every client.** Versioned by

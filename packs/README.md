@@ -31,6 +31,11 @@ The list is [copper.txt](copper.txt).
 | ModernFix, FerriteCore | Performance and memory, server and client |
 | Sodium | Frame rate; client only, the server skips it |
 
+The `server = copper.lan` line in `copper.txt` puts that address in the
+instance's Multiplayer list (`client-overrides/servers.dat`, from v2 on), so
+players don't type it. v2 is otherwise the same as v1: same mods, same
+NeoForge build.
+
 Libraries (CodxLib, Create: Dragons Plus, MezzConfig, Sable) come in
 automatically as dependencies.
 
@@ -64,8 +69,8 @@ download links.
 
 ## Hosting the file
 
-Keep it in this folder. The server reads it as `/packs/copper-v1.mrpack`, and
-the status page publishes it at `http://mc.lan/packs/copper-v1.mrpack` for
+Keep it in this folder. The server reads it as `/packs/copper-v2.mrpack`, and
+the status page publishes it at `http://mc.lan/packs/copper-v2.mrpack` for
 Prism imports. You can also upload it to another web host and set
 `COPPER_PACK` to that https URL.
 

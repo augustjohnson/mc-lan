@@ -35,6 +35,7 @@ bin/mc-reconcile      hourly: pull, sync host files, compose up
 bin/mc-backup         nightly: daily and monthly world backups
 bin/mc-status         every 5 min: writes the http://mc.lan status page
 bin/mc-pack           by hand, anywhere: builds a versioned .mrpack from a mod list
+bin/mc-lan-ad         always on: lists copper in Minecraft's LAN games list
 host/setup.sh         one-time bootstrap for a fresh Ubuntu box
 host/cron.d/          cron jobs (installed by mc-reconcile)
 host/apt/             automatic update settings (installed by mc-reconcile)
@@ -54,7 +55,7 @@ docs/                 clients, operations, decisions
    sudo /opt/mc-lan/host/setup.sh
    ```
 4. **Fill in `/opt/mc-lan/.env`:** at least `WHITELIST`.
-5. **Modpack:** `packs/copper-v1.mrpack` is already in the repo ([packs/README.md](packs/README.md)).
+5. **Modpack:** `packs/copper-v2.mrpack` is already in the repo ([packs/README.md](packs/README.md)).
 6. **USB backup drive:** format and mount it ([host/fstab.example](host/fstab.example)).
 7. **Router DNS:** add the entries in [openwrt/dhcp.example](openwrt/dhcp.example).
 8. **Start:** `sudo /opt/mc-lan/bin/mc-reconcile`

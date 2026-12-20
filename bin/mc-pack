@@ -12,11 +12,15 @@ file's download link, size and hashes. Everything installs on both sides
 except mods Modrinth marks as not running on a server (Sodium). The loader
 version is the newest NeoForge build for that Minecraft version.
 
+A `server = copper.lan` line in the list puts that address in the instance's
+Multiplayer list (a servers.dat in client-overrides), so players never type it.
+
 It refuses to overwrite an existing version: old packs are the rollback.
 """
 import json
 import os
 import re
+import struct
 import sys
 import urllib.parse
 import urllib.request
@@ -140,6 +144,23 @@ def file_entry(project, version):
     }
 
 
+def servers_dat(address):
+    """The Multiplayer list Minecraft reads: uncompressed NBT, one entry.
+
+    {"": {"servers": [{"name": address, "ip": address}]}}
+    """
+    def name(s):
+        b = s.encode()
+        return struct.pack(">H", len(b)) + b
+
+    def string_tag(key, value):
+        return b"\x08" + name(key) + name(value)
+
+    entry = string_tag("name", address) + string_tag("ip", address) + b"\x00"
+    servers = b"\x09" + name("servers") + b"\x0a" + struct.pack(">i", 1) + entry
+    return b"\x0a" + name("") + servers + b"\x00"
+
+
 def main():
     if len(sys.argv) != 3 or not re.fullmatch(r"v\d+", sys.argv[2]):
         sys.exit("usage: bin/mc-pack packs/<name>.txt v<N>")
@@ -172,8 +193,13 @@ def main():
         z.writestr("modrinth.index.json", json.dumps(index, indent=2) + "\n")
         if os.path.exists(icon):
             z.write(icon, "icon.png")
+        # client-overrides, not overrides: the server has no use for it.
+        if settings.get("server"):
+            z.writestr("client-overrides/servers.dat", servers_dat(settings["server"]))
 
     print(f"{out}: Minecraft {mc}, NeoForge {index['dependencies']['neoforge']}, {len(mods)} mods")
+    if settings.get("server"):
+        print(f"  Multiplayer list: {settings['server']}")
     for project, version, wanted_by in mods:
         where = "client only" if project["server_side"] == "unsupported" else ""
         extra = "" if wanted_by == "list" else f"(for {wanted_by})"
