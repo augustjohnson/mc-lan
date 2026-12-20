@@ -20,3 +20,11 @@ config domain
 config domain
 	option name 'copper.lan'
 	option ip '192.168.1.50'
+
+config domain
+	option name 'sand.lan'
+	option ip '192.168.1.50'
+
+config domain
+	option name 'dirt.lan'
+	option ip '192.168.1.50'

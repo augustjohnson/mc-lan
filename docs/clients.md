@@ -20,6 +20,30 @@ instance (worlds live on the server, so nothing is lost).
 Players can add client-only extras (shaders, minimaps) to their own instance.
 The server doesn't care.
 
+## sand.lan and dirt.lan
+
+Plain vanilla, no pack. They're always on Mojang's newest version, so use the
+official Minecraft Launcher, which updates by itself:
+
+- **dirt.lan** (survival): the default "Latest release" installation.
+- **sand.lan** (snapshots, creative): Installations, enable "Snapshots", then
+  New installation with version "Latest snapshot".
+
+Then open Multiplayer. Both show under "Scanning for games on your local
+network". To keep them at the top of the list, Add Server and type
+`sand.lan` or `dirt.lan` once.
+
+Prism works too, but doesn't follow new versions: when a new snapshot or
+release comes out, Edit the instance, Version, Change, and pick the newest.
+
+New snapshots usually land on Tuesdays. The launcher updates right away; the
+server catches up within 10 minutes of everyone leaving it. Until then a
+player on the new version sees "Outdated server": wait for whoever's on to
+quit, or ask a grown-up.
+
+On dirt, everyone's first visit puts a starter chest's worth of wood, tools
+and food in their inventory. It's once per player.
+
 ## Opening http://mc.lan
 
 Browsers search for `mc.lan` instead of opening it, because `.lan` isn't a
@@ -35,10 +59,14 @@ minutes.
 ## If it won't connect
 
 - Not under "local network": the computer is on another network (guest
-  Wi-Fi) or its firewall blocks the announcement. The `copper.lan` entry
-  still works.
+  Wi-Fi) or its firewall blocks the announcement. Adding the server by name
+  (`copper.lan`, `sand.lan`, `dirt.lan`) still works.
 - "Unknown host": the computer isn't using the house router for DNS. Check
   with `nslookup copper.lan`.
 - "Incompatible" or "mismatched mods": the instance is on an older pack.
   Import the current one.
+- "Outdated server" on sand or dirt: the launcher got a new version first.
+  The server follows once nobody is on it (see above).
+- "Outdated client" on sand or dirt: update the launcher's installation to
+  the newest snapshot or release.
 - "You are not white-listed": add the username to `WHITELIST` in the box's `.env`.

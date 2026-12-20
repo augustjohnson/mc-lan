@@ -91,7 +91,10 @@ def player_stats(server_dir, world):
     except (OSError, ValueError, KeyError, TypeError):
         pass
     rows = []
-    for path in glob.glob(os.path.join(server_dir, world, "stats", "*.json")):
+    # Minecraft 26.1 moved stats/ to players/stats/.
+    paths = (glob.glob(os.path.join(server_dir, world, "players", "stats", "*.json"))
+             or glob.glob(os.path.join(server_dir, world, "stats", "*.json")))
+    for path in paths:
         uuid = os.path.basename(path)[: -len(".json")]
         try:
             with open(path, encoding="utf-8") as f:

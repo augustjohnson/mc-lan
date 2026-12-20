@@ -4,11 +4,12 @@ Self-healing Minecraft Java servers for a home LAN. One box, always on,
 no babysitting.
 
 - **copper.lan**: Create, Aeronautics and vanilla-style furniture, creative mode.
+- **sand.lan**: vanilla, the newest snapshot, creative. The kids are operators.
+- **dirt.lan**: vanilla, the newest release, survival, with a starter chest.
 - **http://mc.lan**: status page with who's playing, uptime, backups,
   player stats, and modpack download links.
-- **http://mc.lan/map/copper/**: a top-down map of the world to explore,
-  redrawn every 5 minutes.
-- More servers later (see [roadmap](#roadmap)).
+- **http://mc.lan/map/copper/** (and `/sand/`, `/dirt/`): top-down maps of
+  the worlds to explore, redrawn every 5 minutes.
 
 ## How it works
 
@@ -26,6 +27,7 @@ The box heals itself at every layer:
 | OS | unattended-upgrades, automatic reboot at 04:00 when needed |
 | Containers | Docker `restart: unless-stopped` |
 | Config | hourly `git pull` and `docker compose up -d` (`bin/mc-reconcile`) |
+| Versions | sand and dirt move to Mojang's newest snapshot and release once nobody's on (`bin/mc-update`) |
 | Worlds | nightly backups to a USB drive (`bin/mc-backup`) |
 
 ## Layout
@@ -37,14 +39,16 @@ bin/mc-reconcile      hourly: pull, sync host files, compose up
 bin/mc-backup         nightly: daily and monthly world backups
 bin/mc-status         every 5 min: writes the http://mc.lan status page
 bin/mc-map            every 5 min: redraws the world maps (MinedMap)
+bin/mc-update         every 10 min: moves sand and dirt to Mojang's newest version
 bin/mc-pack           by hand, anywhere: builds a versioned .mrpack from a mod list
-bin/mc-lan-ad         always on: lists copper in Minecraft's LAN games list
+bin/mc-lan-ad         always on: lists every server in Minecraft's LAN games list
 host/setup.sh         one-time bootstrap for a fresh Ubuntu box
 host/cron.d/          cron jobs (installed by mc-reconcile)
 host/apt/             automatic update settings (installed by mc-reconcile)
 host/fstab.example    mounting the USB backup drive
 openwrt/              DNS entries for the house router
 packs/                mod lists, built modpacks (.mrpack), how to build them
+datapacks/            vanilla data packs (dirt's starter chest)
 docs/                 clients, operations, decisions
 ```
 
@@ -57,7 +61,7 @@ docs/                 clients, operations, decisions
    sudo git clone https://github.com/augustjohnson/mc-lan.git /opt/mc-lan
    sudo /opt/mc-lan/host/setup.sh
    ```
-4. **Fill in `/opt/mc-lan/.env`:** at least `WHITELIST`.
+4. **Fill in `/opt/mc-lan/.env`:** at least `WHITELIST`, and `SAND_OPS` for sand.lan.
 5. **Modpack:** `packs/copper-v2.mrpack` is already in the repo ([packs/README.md](packs/README.md)).
 6. **USB backup drive:** format and mount it ([host/fstab.example](host/fstab.example)).
 7. **Router DNS:** add the entries in [openwrt/dhcp.example](openwrt/dhcp.example).
@@ -74,8 +78,6 @@ the router's own config.
 
 ## Roadmap
 
-- `mc.lan`: Paper with Multiverse (dirt survival, sand creative, grass superflat),
-  claims and rollback (GriefPrevention, CoreProtect), ViaVersion.
 - Live player positions on the map (squaremap), if the kids ask for them.
 
 See [docs/decisions.md](docs/decisions.md) for the reasoning behind each choice.

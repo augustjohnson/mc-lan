@@ -33,7 +33,9 @@ Short record of what was chosen and why. Simplicity and reliability win ties.
 - **Advertised in the LAN games list by a separate `lan-ad` container.**
   The servers' own announcements stay inside Docker's network, so a tiny
   script on the host network sends the same message an "Open to LAN" world
-  does. Only the default server, since a LAN click joins by IP, not name.
+  does. A LAN click joins by IP and port, not name, so copper keeps 25565
+  (mc-router's default) and sand and dirt also publish 25566 and 25567.
+  Typed names all still go through mc-router on 25565.
 - **Packs pre-fill the Multiplayer list** with the server's name
   (`servers.dat` in `client-overrides`), so nobody types an address.
 - **Creative and peaceful, forced for everyone.** Kids build without operator
@@ -47,6 +49,31 @@ Short record of what was chosen and why. Simplicity and reliability win ties.
   rebuilding needs no clicking through Prism.
 - **Images update only on `docker compose pull`.** Nothing changes versions
   behind your back.
+
+- **sand and dirt: plain vanilla, one server each, always on Mojang's newest
+  version.** Replaces the Paper and Multiverse plan: snapshots never get
+  Paper builds, and two vanilla servers behind mc-router need no plugins.
+  sand follows snapshots (creative, kids are operators, a sandbox for this
+  week's features); dirt follows releases (survival, no operators).
+- **Upgrades wait until a server is empty.** `bin/mc-update` checks Mojang's
+  version list every 10 minutes and restarts a server onto a new version only
+  when nobody is on it, after backing it up. Kids' launchers update on their
+  own, so a server that lagged would turn them away; one that restarted mid-game
+  would kick them. Each version is tried once, so a bad release can't cause a
+  restart loop.
+- **sand and dirt use the image's `latest` tag, pulled by `bin/mc-update`.**
+  New Minecraft versions can need newer Java (26.x needs 25), and `latest`
+  follows what Mojang requires. These two are the exception to "images update
+  only on pull"; copper stays pinned. The pull waits until both are empty,
+  since a newer image makes the hourly `compose up` recreate both. A server
+  that can't start (the usual sign of a Java bump) gets it right away.
+- **Starter chest as a data pack, given once per player.** Servers have no
+  bonus chest setting, and one chest at spawn would go to whoever joins first.
+  A hidden advancement gives each player the bonus chest's own loot table on
+  their first join. Only `loot give` and `tellraw`, commands that haven't changed
+  in years, so it survives automatic upgrades.
+- **No spawn protection on dirt.** It only applies to non-operators, which is
+  every kid there.
 
 ## Backups
 
@@ -81,7 +108,5 @@ Short record of what was chosen and why. Simplicity and reliability win ties.
 
 ## Deferred
 
-- **Paper with Multiverse, GriefPrevention, CoreProtect, LuckPerms, ViaVersion**
-  for vanilla worlds (dirt, sand, grass) at `mc.lan`.
 - **Live player positions** (squaremap mod), if wanted later.
 - **Packwiz** for automatic client mod sync, if re-importing packs gets old.

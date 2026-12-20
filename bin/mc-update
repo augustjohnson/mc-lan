@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""Keep the always-up-to-date servers on Mojang's newest version.
+
+Runs every 10 minutes from /etc/cron.d/mc-lan. Standard library only.
+
+A server opts in with the compose label mc-lan.update: snapshot (sand) or
+release (dirt), next to VERSION=SNAPSHOT or LATEST for the itzg image. The
+label, not VERSION, decides: the image defaults VERSION to LATEST, so copper
+has it too. The image only picks up a new version when the container
+restarts, so this script restarts it when:
+
+  1. Mojang's version list names a newer snapshot or release than the one
+     the server is running, and
+  2. nobody is playing on it. Players finishing a session stay on the old
+     version anyway; once their launcher updates they can't join the old
+     server, so it empties out and updates within 10 minutes.
+
+The running version is the Mojang id the image recorded when it installed
+the server jar (/data/.install-vanilla.env), counted only once the server
+has logged that it started.
+
+Before restarting, it backs up that server (bin/mc-backup NAME). Labeled
+servers share one image, and pulling a newer copy makes the hourly
+`docker compose up -d` recreate every container still on the old one,
+players or not. So the image is pulled only when every labeled server is
+empty, and they move to it together. Otherwise a plain restart is enough:
+the server downloads the new version as it starts.
+
+A new Minecraft can need a newer Java than the image has. Then the server
+never finishes starting, whatever restarted it (an upgrade, the 04:00
+reboot). A labeled server that is crash-looping, or still hasn't started
+after 15 minutes, gets the newest image and is recreated, at most once a
+day.
+
+Each target version is tried once. If the server comes back on something
+else, this logs a warning and waits for the next Mojang version instead of
+restarting in a loop. A restart that fails is retried on the next run.
+
+Servers without the label (copper, pinned by its modpack) are never touched.
+"""
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+from datetime import datetime, timezone
+
+REPO = os.environ.get("MC_REPO", "/opt/mc-lan")
+DATA = os.environ.get("MC_DATA", "/srv/mc")
+STATE = os.environ.get("MC_UPDATE_STATE", "/var/lib/mc-lan/update")
+MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+LABEL = "mc-lan.update"
+
+STUCK_AFTER = 15 * 60       # seconds without a started server
+REPAIR_EVERY = 24 * 3600    # at most one image repair per server per day
+
+STARTED = "Starting minecraft server version"
+LIST_RE = re.compile(r"There are (\d+) of a max of \d+ players online")
+
+
+def log(msg):
+    print(f"mc-update: {msg}", flush=True)
+
+
+def run(*cmd, timeout=30, cwd=None):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True,
+                              timeout=timeout, cwd=cwd)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def compose(*args):
+    """docker compose in the repo; True on success, errors logged."""
+    r = run("docker", "compose", *args, timeout=600, cwd=REPO)
+    if r and r.returncode == 0:
+        return True
+    log(f"ERROR: docker compose {' '.join(args)} failed")
+    if r:
+        for line in (r.stderr or r.stdout).strip().splitlines()[-10:]:
+            log(f"  {line}")
+    return False
+
+
+def followers():
+    """Labeled containers (running or restarting) -> {name: info}."""
+    r = run("docker", "ps", "--format", "{{.Names}}")
+    found = {}
+    for name in (r.stdout.split() if r else []):
+        r = run("docker", "inspect", name)
+        try:
+            info = json.loads(r.stdout)[0]
+        except (AttributeError, ValueError, IndexError, TypeError):
+            continue
+        channel = (info["Config"].get("Labels") or {}).get(LABEL)
+        if channel in ("snapshot", "release"):
+            state = info["State"]
+            found[name] = {
+                "channel": channel,
+                "started": state.get("StartedAt", ""),
+                "restarting": state.get("Restarting", False),
+                "restarts": info.get("RestartCount", 0),
+            }
+    return found
+
+
+def uptime(started):
+    try:
+        # Docker gives nanoseconds; datetime takes the seconds.
+        t = datetime.strptime(started[:19], "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return 0
+    return time.time() - t.replace(tzinfo=timezone.utc).timestamp()
+
+
+def running_version(name, started):
+    """Mojang's id for the version this container start is running, or None
+    if the server hasn't finished starting."""
+    r = run("docker", "logs", "--since", started, name)
+    if not r or STARTED not in r.stdout + r.stderr:
+        return None
+    # Written by the image's installer on every start, before the server runs.
+    try:
+        with open(os.path.join(DATA, name, ".install-vanilla.env"), encoding="utf-8") as f:
+            for line in f:
+                key, _, value = line.strip().partition("=")
+                if key == "VERSION":
+                    return value.strip("'\"") or None
+    except OSError:
+        pass
+    return None
+
+
+def players(name):
+    r = run("docker", "exec", name, "rcon-cli", "list")
+    m = LIST_RE.search(r.stdout) if r else None
+    return int(m.group(1)) if m else None
+
+
+def tried(name):
+    try:
+        with open(os.path.join(STATE, name), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def remember(name, version):
+    with open(os.path.join(STATE, name), "w", encoding="utf-8") as f:
+        f.write(version + "\n")
+
+
+def refresh_image(name, others):
+    """Pull the shared image and recreate NAME on it, plus any other labeled
+    server that is empty. Busy ones move at the next hourly reconcile."""
+    if not compose("pull", "--quiet", name):
+        return False
+    if not compose("up", "-d", "--force-recreate", name):
+        return False
+    idle = [o for o in others if players(o) == 0]
+    if idle:
+        compose("up", "-d", *idle)  # recreates only those on the old image
+    busy = [o for o in others if o not in idle]
+    if busy:
+        log(f"{', '.join(busy)}: will restart onto the new image at the next "
+            f"hourly reconcile")
+    return True
+
+
+def upgrade(name, have, want, others):
+    log(f"{name}: {have} -> {want}")
+    # No timeout: mc-backup waits for a running nightly backup, and killing it
+    # mid-archive would leave the server's autosave off.
+    try:
+        backup = subprocess.run([os.path.join(REPO, "bin", "mc-backup"), name],
+                                capture_output=True, text=True)
+        backed_up = backup.returncode == 0
+    except OSError:
+        backed_up = False
+    if not backed_up:
+        # Don't strand the kids on an old server because the USB drive fell
+        # off; the last nightly backup still exists.
+        log(f"WARN: {name}: backup before upgrade failed; upgrading anyway")
+
+    if all(players(o) == 0 for o in others) and refresh_image(name, others):
+        remember(name, want)
+        return True
+    # Someone is on another server (or the pull failed): restart only this
+    # one, on the image it has.
+    r = run("docker", "restart", "-t", "120", name, timeout=300)
+    if not r or r.returncode != 0:
+        log(f"ERROR: {name}: restart failed; trying again next run")
+        return False
+    remember(name, want)
+    return True
+
+
+def repair(name, info, others):
+    """The server never finished starting: most likely the new version needs
+    a newer Java than this image has. Get the newest image, once a day."""
+    if info["restarting"]:
+        why = f"crash-looping ({info['restarts']} restarts)"
+    elif uptime(info["started"]) > STUCK_AFTER:
+        why = f"not started after {STUCK_AFTER // 60} minutes"
+    else:
+        return True  # still starting
+    stamp = os.path.join(STATE, f"{name}.repair")
+    try:
+        if time.time() - os.path.getmtime(stamp) < REPAIR_EVERY:
+            return True  # tried today; see `docker logs NAME`
+    except OSError:
+        pass
+    log(f"ERROR: {name}: {why}; pulling the newest image and recreating it")
+    with open(stamp, "w", encoding="utf-8"):
+        pass
+    return refresh_image(name, others)
+
+
+def main():
+    os.makedirs(STATE, exist_ok=True)
+    # A backup can wait on the nightly one; skip instead of piling up.
+    lock = open(os.path.join(STATE, ".lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return 0
+
+    servers = followers()
+    if not servers:
+        return 0
+    try:
+        with urllib.request.urlopen(MANIFEST, timeout=30) as f:
+            latest = json.load(f)["latest"]
+    except Exception as e:  # network down: try again next run
+        log(f"WARN: could not read Mojang's version list: {e}")
+        latest = {}
+
+    ok = True
+    for name, info in sorted(servers.items()):
+        others = [o for o in servers if o != name]
+        have = running_version(name, info["started"])
+        if have is None:
+            ok = repair(name, info, others) and ok
+            continue
+        want = latest.get(info["channel"])
+        if not want or have == want:
+            continue  # version list unavailable, or current
+        last = tried(name)
+        if last and last.split()[0] == want:
+            if last != f"{want} warned":
+                log(f"WARN: {name}: still on {have} after restarting for {want}; "
+                    f"waiting for the next {info['channel']}")
+                remember(name, f"{want} warned")
+            continue
+        count = players(name)
+        if count != 0:
+            if count:
+                log(f"{name}: {want} is out; waiting for {count} player(s) to leave")
+            continue
+        ok = upgrade(name, have, want, others) and ok
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
