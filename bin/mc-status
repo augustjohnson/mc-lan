@@ -8,7 +8,8 @@ For each server folder under MC_DATA (the container has the same name):
   - players online (RCON `list`)
   - world size, and per-player stats from the world's stats/*.json
   - newest backup on the USB drive
-Also copies packs/*.mrpack so players can import them from http://mc.lan/packs/.
+Also copies packs/*.mrpack so players can import them from http://mc.lan/packs/,
+linking only the newest version of each pack.
 
 Folders with a dot in the name (like copper.broken during a restore) are ignored.
 """
@@ -171,16 +172,28 @@ def gather(name):
     }
 
 
+PACK_RE = re.compile(r"(.+)-v(\d+)\.mrpack")
+
+
 def publish_packs():
+    """Copy every pack, but return only the newest version of each to link.
+
+    Old versions stay downloadable at their URLs (rollback), but players see
+    one link per pack, so nobody imports an old one by mistake.
+    """
     dest = os.path.join(OUT, "packs")
     os.makedirs(dest, exist_ok=True)
-    packs = []
+    newest = {}   # pack name -> (version, filename)
     for src in sorted(glob.glob(os.path.join(REPO, "packs", "*.mrpack"))):
-        target = os.path.join(dest, os.path.basename(src))
+        filename = os.path.basename(src)
+        target = os.path.join(dest, filename)
         if not os.path.exists(target) or os.path.getmtime(src) > os.path.getmtime(target):
             shutil.copy2(src, target)
-        packs.append(os.path.basename(src))
-    return packs
+        m = PACK_RE.fullmatch(filename)
+        name, version = (m.group(1), int(m.group(2))) if m else (filename, 0)
+        if name not in newest or version > newest[name][0]:
+            newest[name] = (version, filename)
+    return [filename for _, filename in sorted(newest.values(), key=lambda v: v[1])]
 
 
 def render(servers, packs):
