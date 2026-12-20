@@ -89,6 +89,15 @@ Short record of what was chosen and why. Simplicity and reliability win ties.
   folder. If the script breaks, the last page stays up.
 - **The site also hosts the modpack files** at `http://mc.lan/packs/`, so
   players import from a LAN URL.
+- **"Open in Prism" is a `prismlauncher://import?url=...` link.** Prism 11+
+  registers that scheme on Windows, macOS and Linux and asks before
+  importing. Prism has no link that launches an instance or joins a server
+  (only the `--launch`/`--server` command-line flags), and Minecraft Java has
+  no join link at all, so server addresses get a copy button instead.
+- **Player faces are made up from each name**, not real skins: showing skins
+  would mean the page asking an internet service about every player.
+- **The map preview is the map's own tiles**, picked from MinedMap's
+  `info.json` at a zoom level that fits the card. Nothing new is rendered.
 
 ## Maps
 

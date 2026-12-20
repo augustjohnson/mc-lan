@@ -4,32 +4,47 @@
 Runs every 5 minutes from /etc/cron.d/mc-lan. Standard library only.
 
 For each server folder under MC_DATA (the container has the same name):
-  - container state and health (docker inspect)
+  - container state, health and update channel (docker inspect)
   - players online (RCON `list`)
   - world size, and per-player stats from the world's stats/*.json
   - newest backup on the USB drive
-Links each server's world map once bin/mc-map has drawn it.
-Also copies packs/*.mrpack so players can import them from http://mc.lan/packs/,
-linking only the newest version of each pack.
+  - a preview of the world map, once bin/mc-map has drawn it
+Adds up each player's stats across every server for the Players section.
+Also copies packs/*.mrpack (and pack icons) so players can import them from
+http://mc.lan/packs/, linking only the newest version of each pack.
 
 Folders with a dot in the name (like copper.broken during a restore) are ignored.
 """
 import glob
+import hashlib
 import html
 import json
+import math
 import os
+import random
 import re
 import shutil
+import struct
 import subprocess
 import time
+import zlib
+from collections import Counter
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 DATA = os.environ.get("MC_DATA", "/srv/mc")
 BACKUP = os.environ.get("MC_BACKUP", "/mnt/mcbackup")
 OUT = os.environ.get("MC_SITE", "/var/lib/mc-lan/site")
 REPO = os.environ.get("MC_REPO", "/opt/mc-lan")
+# Used in links when the page can't work out its own address (no JavaScript).
+SITE_URL = os.environ.get("MC_SITE_URL", "http://mc.lan/")
 
 LIST_RE = re.compile(r"There are (\d+) of a max of (\d+) players online:?\s*(.*)")
+
+# Every way of getting around that Minecraft counts, in cm.
+TRAVEL = ("walk", "sprint", "crouch", "swim", "walk_under_water", "walk_on_water",
+          "fly", "aviate", "climb", "boat", "minecart", "horse", "pig", "strider",
+          "happy_ghast")
 
 
 def run(*cmd):
@@ -41,13 +56,16 @@ def run(*cmd):
 
 def container(name):
     try:
-        state = json.loads(run("docker", "inspect", name))[0]["State"]
+        info = json.loads(run("docker", "inspect", name))[0]
+        state = info["State"]
     except (ValueError, IndexError, KeyError, TypeError):
-        return {"running": False, "health": None, "started": None}
+        return {"running": False, "health": None, "started": None, "channel": None}
+    labels = (info.get("Config") or {}).get("Labels") or {}
     return {
         "running": state.get("Running", False),
         "health": (state.get("Health") or {}).get("Status"),
         "started": state.get("StartedAt"),
+        "channel": labels.get("mc-lan.update"),  # "snapshot", "release" or None
     }
 
 
@@ -70,6 +88,12 @@ def read_props(path):
     except OSError:
         pass
     return props
+
+
+def installed_version(server_dir):
+    """The Mojang version id the itzg image installed for a vanilla server."""
+    props = read_props(os.path.join(server_dir, ".install-vanilla.env"))
+    return props.get("VERSION", "").strip("'\"") or None
 
 
 def dir_size(path):
@@ -98,23 +122,106 @@ def player_stats(server_dir, world):
         uuid = os.path.basename(path)[: -len(".json")]
         try:
             with open(path, encoding="utf-8") as f:
-                custom = json.load(f)["stats"].get("minecraft:custom", {})
-        except (OSError, ValueError, KeyError, TypeError):
+                stats = json.load(f)["stats"]
+            seen = os.path.getmtime(path)  # saved on autosave and on logout
+            custom = stats.get("minecraft:custom", {})
+            mined = Counter(stats.get("minecraft:mined", {}))
+            used = Counter(stats.get("minecraft:used", {}))
+            ticks = custom.get("minecraft:play_time", custom.get("minecraft:play_one_minute", 0))
+            cm = sum(custom.get(f"minecraft:{k}_one_cm", 0) for k in TRAVEL)
+            row = {
+                "uuid": uuid,
+                "name": names.get(uuid, uuid[:8]),
+                "named": uuid in names,
+                "hours": ticks / 20 / 3600,
+                "km": cm / 100_000,
+                "jumps": custom.get("minecraft:jump", 0),
+                "deaths": custom.get("minecraft:deaths", 0),
+                "kills": custom.get("minecraft:mob_kills", 0),
+                "mined": sum(mined.values()),
+                "used": sum(used.values()),
+                "mined_by": mined,
+                "used_by": used,
+                "seen": seen,
+            }
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
-        ticks = custom.get("minecraft:play_time", custom.get("minecraft:play_one_minute", 0))
-        cm = sum(custom.get(f"minecraft:{k}_one_cm", 0) for k in ("walk", "sprint", "fly", "swim"))
-        rows.append({
-            "name": names.get(uuid, uuid[:8]),
-            "hours": ticks / 20 / 3600,
-            "km": cm / 100_000,
-            "jumps": custom.get("minecraft:jump", 0),
-        })
+        rows.append(row)
     return sorted(rows, key=lambda r: r["hours"], reverse=True)
 
 
 def last_backup(name):
     files = glob.glob(os.path.join(BACKUP, "daily", f"{name}-*.tar.gz"))
     return max((os.path.getmtime(f) for f in files), default=None)
+
+
+# How much of the world the preview shows, in blocks, and how many map
+# tiles (512 pixels each) wide it may be. The viewer picks the zoom level.
+PREVIEW_MIN, PREVIEW_MAX, PREVIEW_TILES = 1024, 4096, 2
+
+
+def map_preview(name):
+    """A map preview, or None if there's no map yet or its info.json isn't
+    what we expect (a MinedMap upgrade must never stop the page updating)."""
+    try:
+        return _map_preview(name)
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+        return None
+
+
+def _map_preview(name):
+    """Tiles for a 2:1 picture of the world, from bin/mc-map's MinedMap output.
+
+    MinedMap writes data/info.json (which tiles exist at each zoom level) and
+    data/map/<level>/r.<x>.<z>.png. A tile at level N is 512 pixels covering
+    512 << N blocks. The picture shows the whole explored area if it fits,
+    otherwise the part around spawn.
+    """
+    data = os.path.join(OUT, "map", name, "data")
+    with open(os.path.join(data, "info.json"), encoding="utf-8") as f:
+        info = json.load(f)
+    mipmaps = info["mipmaps"]
+    b = mipmaps[0]["bounds"]
+    x0, x1 = b["minX"] * 512, (b["maxX"] + 1) * 512
+    z0, z1 = b["minZ"] * 512, (b["maxZ"] + 1) * 512
+    if x1 <= x0 or z1 <= z0:
+        return None
+    ext = info.get("tile_extension") or "png"
+    spawn = info.get("spawn") or {}
+    sx, sz = spawn.get("x", 0), spawn.get("z", 0)
+
+    width = min(max(x1 - x0, 2 * (z1 - z0), PREVIEW_MIN), PREVIEW_MAX)
+    height = width / 2
+
+    def center(lo, hi, size, s):
+        if hi - lo <= size:
+            return (lo + hi) / 2
+        return min(max(s, lo + size / 2), hi - size / 2)
+
+    cx, cz = center(x0, x1, width, sx), center(z0, z1, height, sz)
+    left, top = cx - width / 2, cz - height / 2
+
+    level = 0
+    while level < len(mipmaps) - 1 and width / (512 << level) > PREVIEW_TILES:
+        level += 1
+    size = 512 << level
+    regions = mipmaps[level].get("regions") or {}
+    tiles = []
+    for tz in range(math.floor(top / size), math.ceil((top + height) / size)):
+        have = set(regions.get(str(tz)) or [])
+        for tx in range(math.floor(left / size), math.ceil((left + width) / size)):
+            if tx in have:
+                tiles.append({
+                    "src": f"map/{name}/data/map/{level}/r.{tx}.{tz}.{ext}",
+                    "left": (tx * size - left) / width * 100,
+                    "top": (tz * size - top) / height * 100,
+                    "w": size / width * 100,
+                    "h": size / height * 100,
+                })
+    spawn_at = None
+    if left <= sx <= left + width and top <= sz <= top + height:
+        spawn_at = ((sx - left) / width * 100, (sz - top) / height * 100)
+    return {"tiles": tiles, "x": round(cx), "z": round(cz), "zoom": -level, "spawn": spawn_at}
 
 
 def ago(seconds):
@@ -164,17 +271,74 @@ def gather(name):
     else:
         status = state["health"]  # "starting" or "unhealthy"
     backup = last_backup(name)
+    motd = props.get("motd", "")
+    for prefix in (f"{name}.lan - ", f"{name}.lan: ", f"{name}.lan"):
+        if motd.startswith(prefix):
+            motd = motd[len(prefix):]
+            break
     return {
         "name": name,
-        "motd": props.get("motd", ""),
+        "motd": motd,
         "status": status,
         "online": online,
+        "channel": state["channel"],
+        "version": installed_version(server_dir) if state["channel"] else None,
         "uptime": since_iso(state["started"]) if state["running"] else None,
         "size": dir_size(os.path.join(server_dir, world)),
         "backup_ago": None if backup is None else time.time() - backup,
         "stats": player_stats(server_dir, world),
-        "map": os.path.isfile(os.path.join(OUT, "map", name, "data", "info.json")),
+        "map": map_preview(name),
     }
+
+
+# A title for each player from what they do most, per hour played, compared
+# with a typical hour. Anyone under 15 minutes is new.
+TITLES = (
+    ("jumps", 400, "Bunny Hopper"),
+    ("km", 8, "Explorer"),  # creative flying adds up fast
+    ("mined", 400, "Digger"),
+    ("used", 600, "Builder"),
+    ("kills", 20, "Monster Hunter"),
+    ("deaths", 1, "Daredevil"),
+)
+
+
+def title_for(p):
+    if p["hours"] < 0.25:
+        return "Newcomer"
+    best = max(TITLES, key=lambda t: p[t[0]] / p["hours"] / t[1])
+    return best[2] if p[best[0]] else "Adventurer"
+
+
+def everyone(servers):
+    """Each player's stats added up across every server, most hours first."""
+    playing = {}
+    for s in servers:
+        for n in (s["online"] or (0, 0, []))[2]:
+            playing[n.lower()] = s["name"]
+    by = {}
+    for s in servers:
+        for r in s["stats"]:
+            p = by.setdefault(r["uuid"], {
+                "name": r["name"], "hours": 0, "km": 0, "jumps": 0, "deaths": 0,
+                "kills": 0, "mined": 0, "used": 0, "mined_by": Counter(),
+                "used_by": Counter(), "servers": {}, "seen": 0, "seen_on": None,
+            })
+            if r["named"]:
+                p["name"] = r["name"]
+            for k in ("hours", "km", "jumps", "deaths", "kills", "mined", "used"):
+                p[k] += r[k]
+            p["mined_by"] += r["mined_by"]
+            p["used_by"] += r["used_by"]
+            p["servers"][s["name"]] = r["hours"]
+            if r["seen"] > p["seen"]:
+                p["seen"], p["seen_on"] = r["seen"], s["name"]
+    players = sorted(by.values(), key=lambda p: p["hours"], reverse=True)
+    for p in players:
+        p["favorite"] = max(p["servers"].items(), key=lambda kv: kv[1])
+        p["title"] = title_for(p)
+        p["playing"] = playing.get(p["name"].lower())
+    return players
 
 
 PACK_RE = re.compile(r"(.+)-v(\d+)\.mrpack")
@@ -184,109 +348,558 @@ def publish_packs():
     """Copy every pack, but return only the newest version of each to link.
 
     Old versions stay downloadable at their URLs (rollback), but players see
-    one link per pack, so nobody imports an old one by mistake.
+    one link per pack, so nobody imports an old one by mistake. A pack's icon
+    (packs/<name>.png) is copied too.
     """
     dest = os.path.join(OUT, "packs")
     os.makedirs(dest, exist_ok=True)
-    newest = {}   # pack name -> (version, filename)
-    for src in sorted(glob.glob(os.path.join(REPO, "packs", "*.mrpack"))):
-        filename = os.path.basename(src)
-        target = os.path.join(dest, filename)
+
+    def copy(src):
+        target = os.path.join(dest, os.path.basename(src))
         if not os.path.exists(target) or os.path.getmtime(src) > os.path.getmtime(target):
             shutil.copy2(src, target)
+
+    newest = {}   # pack name -> (version, filename)
+    for src in sorted(glob.glob(os.path.join(REPO, "packs", "*.mrpack"))):
+        copy(src)
+        filename = os.path.basename(src)
         m = PACK_RE.fullmatch(filename)
         name, version = (m.group(1), int(m.group(2))) if m else (filename, 0)
         if name not in newest or version > newest[name][0]:
             newest[name] = (version, filename)
-    return [filename for _, filename in sorted(newest.values(), key=lambda v: v[1])]
+    packs = []
+    for name, (version, filename) in sorted(newest.items()):
+        icon = os.path.join(REPO, "packs", f"{name}.png")
+        if os.path.isfile(icon):
+            copy(icon)
+        packs.append({
+            "name": name,
+            "version": version,
+            "file": filename,
+            "icon": f"packs/{name}.png" if os.path.isfile(icon) else None,
+        })
+    return packs
+
+
+# ---------------------------------------------------------------- drawing
+
+# Block textures for each server's banner, drawn as 16x16 pixel art.
+BLOCKS = {
+    "copper": (("#c15a36", "#d8794f", "#e3946a", "#a24b2d", "#b8643f"), ("#5fa58a", "#4d8f77")),
+    "sand": (("#dbcfa0", "#e6dbb0", "#d0c28e", "#efe3bb", "#c8b984"), ()),
+    "dirt": (("#866043", "#6c4a30", "#9a7150", "#5d3f28", "#79553a"), ()),
+}
+STONE = (("#8f8f8f", "#7d7d7d", "#a0a0a0", "#6e6e6e", "#999999"), ())
+GRASS = ("#5b8c32", "#6aa23a", "#4f7a2b", "#79b446")
+
+
+def pixel_row(colors, y):
+    """SVG rects for one row of pixels, one rect per run of the same color."""
+    out, x = [], 0
+    while x < len(colors):
+        n = 1
+        while x + n < len(colors) and colors[x + n] == colors[x]:
+            n += 1
+        out.append(f'<rect x="{x}" y="{y}" width="{n}" height="1" fill="{colors[x]}"/>')
+        x += n
+    return "".join(out)
+
+
+def write_png(path, rows):
+    """Write rows of "#rrggbb" colors as a PNG, only if it changed (so
+    browsers keep their cached copy)."""
+    raw = b"".join(b"\0" + bytes.fromhex("".join(c[1:] for c in row)) for row in rows)
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    png = (b"\x89PNG\r\n\x1a\n"
+           + chunk(b"IHDR", struct.pack(">IIBBBBB", len(rows[0]), len(rows), 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+    try:
+        with open(path, "rb") as f:
+            if f.read() == png:
+                return
+    except OSError:
+        pass
+    with open(path + ".tmp", "wb") as f:
+        f.write(png)
+    os.replace(path + ".tmp", path)
+
+
+def texture(name, grass=False):
+    """A CSS url() of a 16x16 block texture for a server, the same every time.
+    Written to img/ next to the page."""
+    base, accents = BLOCKS.get(name, STONE)
+    rng = random.Random(name)
+    rows = []
+    for y in range(16):
+        row = []
+        for x in range(16):
+            if grass and (y < 3 or (y == 3 and rng.random() < 0.5)):
+                row.append(rng.choice(GRASS))
+            elif accents and rng.random() < 0.07:
+                row.append(rng.choice(accents))
+            else:
+                row.append(rng.choice(base))
+        rows.append(row)
+    filename = f"{name}{'-grass' if grass else ''}.png"
+    os.makedirs(os.path.join(OUT, "img"), exist_ok=True)
+    write_png(os.path.join(OUT, "img", filename), rows)
+    return f"url(img/{quote(filename)})"
+
+
+SKIN = ("#f2c79a", "#e0ac69", "#c68642", "#8d5524", "#ffdbac", "#d9a066")
+HAIR = ("#3b2a1a", "#6b4423", "#d4a017", "#a52a2a", "#222222", "#e8e0c8", "#7b3fa0", "#2e6fd6", "#e0559b")
+EYES = ("#3a6ea5", "#4b8b3b", "#5b3a1e", "#222222", "#8a5cc2")
+
+
+def shade(color, k):
+    r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+    return "#%02x%02x%02x" % tuple(max(0, min(255, int(v * k))) for v in (r, g, b))
+
+
+def head(name, cls="head"):
+    """A pixel-art face made up from the player's name. (Real skins would
+    mean asking an internet service about every player; this stays home.)"""
+    rng = random.Random(int(hashlib.md5(name.lower().encode()).hexdigest(), 16))
+    skin, hair, eye = rng.choice(SKIN), rng.choice(HAIR), rng.choice(EYES)
+    long_hair, beard, fringe = rng.random() < 0.35, rng.random() < 0.2, rng.randrange(3)
+    grid = [[skin] * 8 for _ in range(8)]
+    for x in range(8):
+        grid[0][x] = grid[1][x] = hair
+    for x in range(8):  # fringe: a few pixels of hair on row 2
+        if (fringe == 0 and x in (0, 7)) or (fringe == 1 and x < 3) or (fringe == 2 and x > 4):
+            grid[2][x] = hair
+    if long_hair:
+        for y in range(2, 6):
+            grid[y][0] = grid[y][7] = hair
+    grid[4][1], grid[4][2], grid[4][5], grid[4][6] = "#ffffff", eye, eye, "#ffffff"
+    grid[5][3] = grid[5][4] = shade(skin, 0.85)
+    for x in range(2, 6):
+        grid[6][x] = shade(skin, 0.6)
+    if beard:
+        for x in range(1, 7):
+            grid[7][x] = hair
+        grid[6][1] = grid[6][6] = hair
+    rects = "".join(pixel_row(grid[y], y) for y in range(8))
+    return (f'<svg class="{cls}" viewBox="0 0 8 8" shape-rendering="crispEdges" '
+            f'aria-hidden="true">{rects}</svg>')
+
+
+def nice(item):
+    """minecraft:oak_planks -> Oak Planks"""
+    return item.split(":", 1)[-1].replace("_", " ").title()
+
+
+COPY_ICON = ('<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 1h8v2H5zM3 3h2v10H3zM13 3h2v8h-2zM5 13h2v2H5z'
+             'M11 11h2v2h-2zM7 5h6v2H7zM7 13h4v2H7z" fill="currentColor"/><path d="M5 3h8v8H5z" '
+             'fill="currentColor" opacity=".25"/></svg>')
+
+
+def copy_button(text, label, relative=False):
+    rel = ' data-rel="1"' if relative else ""
+    return (f'<button class="copy" type="button" data-copy="{html.escape(text)}"{rel} '
+            f'title="{html.escape(label)}" aria-label="{html.escape(label)}">{COPY_ICON}</button>')
+
+
+SPLASHES = [
+    "Now with 100% more copper!",
+    "Don't dig straight down!",
+    "Backed up every night!",
+    "Powered by a box in the closet!",
+    "Self-healing!",
+    "Kid-tested!",
+    "Snapshot Tuesday!",
+    "Sand is just tiny rocks!",
+    "Dirt cheap!",
+    "Also try the map!",
+    "Put [map] on a sign!",
+    "No creepers on copper!",
+    "Made of blocks!",
+    "Ask a grown-up!",
+]
+
+
+def render_map(s):
+    e = html.escape
+    m = s["map"]
+    if not m:
+        return (f'<div class="mapprev empty" style="background-image:{texture(s["name"])}">'
+                '<span class="maplabel">Map appears after the first render</span></div>')
+    tiles = "".join(
+        f'<img src="{e(t["src"])}" alt="" loading="lazy" style="left:{t["left"]:.3f}%;'
+        f'top:{t["top"]:.3f}%;width:{t["w"]:.3f}%;height:{t["h"]:.3f}%">'
+        for t in m["tiles"]
+    )
+    pin = ""
+    if m["spawn"]:
+        pin = (f'<span class="spawn" style="left:{m["spawn"][0]:.2f}%;top:{m["spawn"][1]:.2f}%" '
+               'title="Spawn"></span>')
+    zoom = f'&zoom={m["zoom"]}' if m["zoom"] else ""
+    href = f'map/{s["name"]}/#x={m["x"]}&z={m["z"]}{zoom}'
+    return (f'<a class="mapprev" href="{e(href)}" aria-label="Open the {e(s["name"])} map">'
+            f'{tiles}{pin}<span class="maplabel">Explore the map &rarr;</span></a>')
+
+
+def render_server(s, packs):
+    e = html.escape
+    name = s["name"]
+    address = f"{name}.lan"
+    if s["online"]:
+        count, cap, names = s["online"]
+        playing = (
+            '<div class="playing">' + "".join(
+                f'<span class="who">{head(n, "head sm")}{e(n)}</span>' for n in names
+            ) + "</div>"
+        ) if names else ""
+        badge = (f'<span class="badge">{count} / {cap} playing</span>' if count
+                 else '<span class="badge quiet">nobody on</span>')
+    else:
+        playing, badge = "", ""
+
+    if s["channel"] == "snapshot":
+        how = "Minecraft Launcher, latest snapshot"
+    elif s["channel"] == "release":
+        how = "Minecraft Launcher, latest release"
+    elif any(p["name"] == name for p in packs):
+        how = f'Prism, with the <a href="#packs">{e(name)} pack</a>'
+    else:
+        how = "Minecraft"
+    version = f' <span class="ver">{e(s["version"])}</span>' if s["version"] else ""
+
+    top = "".join(
+        f'<li>{head(r["name"], "head sm")}<span>{e(r["name"])}</span>'
+        f'<b>{r["hours"]:.1f} h</b></li>'
+        for r in s["stats"][:5]
+    ) or '<li class="none">Nobody has played yet.</li>'
+
+    return f"""
+  <section class="card server" id="{e(name)}">
+    <header class="banner" style="background-image:{texture(name, grass=(name == 'dirt'))}">
+      <h2><span class="dot {e(s['status'])}" title="{e(s['status'])}"></span>{e(address)}</h2>
+      {badge}
+    </header>
+    <div class="body">
+      <p class="motd">{e(s['motd'])}</p>
+      {render_map(s)}
+      <div class="join">
+        <span class="addr"><code>{e(address)}</code>{copy_button(address, f"Copy {address}")}</span>
+        <span class="how">{how}{version}</span>
+      </div>
+      {playing}
+      <dl>
+        <dt>Status</dt><dd>{e(s['status'])}</dd>
+        <dt>Up for</dt><dd>{ago(s['uptime']) if s['uptime'] is not None else '-'}</dd>
+        <dt>World size</dt><dd>{human_bytes(s['size'])}</dd>
+        <dt>Last backup</dt><dd>{backup_text(s['backup_ago'])}</dd>
+      </dl>
+      <h3>Most time here</h3>
+      <ol class="top">{top}</ol>
+    </div>
+  </section>"""
+
+
+def render_player(p, crowns):
+    e = html.escape
+    fav, fav_hours = p["favorite"]
+    if p["playing"]:
+        seen = f'<span class="live">Playing on {e(p["playing"])}.lan now</span>'
+    else:
+        seen = f"Last seen {backup_text(time.time() - p['seen'])} on {e(p['seen_on'])}.lan"
+    most = p["used_by"].most_common(1) or p["mined_by"].most_common(1)
+    most = f"<li>Most used: <b>{e(nice(most[0][0]))}</b></li>" if most else ""
+    crown = "".join(f'<span class="award">{e(c)}</span>' for c in crowns)
+    return f"""
+    <article class="card player">
+      <div class="who">
+        {head(p['name'])}
+        <div>
+          <h3>{e(p['name'])}</h3>
+          <span class="title">{e(p['title'])}</span>
+        </div>
+      </div>
+      <p class="hours"><b>{p['hours']:.1f}</b> hours played</p>
+      <ul class="facts">
+        <li>Favorite server: <b>{e(fav)}.lan</b> ({fav_hours:.1f} h)</li>
+        {most}
+      </ul>
+      <div class="nums">
+        <span><b>{p['km']:.1f}</b>km traveled</span>
+        <span><b>{p['jumps']:,}</b>jumps</span>
+        <span><b>{p['mined']:,}</b>blocks mined</span>
+        <span><b>{p['deaths']:,}</b>deaths</span>
+      </div>
+      {crown}
+      <p class="seen">{seen}</p>
+    </article>"""
+
+
+def awards(players):
+    """Who leads each record, if there's more than one player to beat."""
+    if len(players) < 2:
+        return {}
+    out = {}
+    for key, label in (("hours", "Most time played"), ("km", "Farthest traveled"),
+                       ("jumps", "Bounciest"), ("mined", "Most blocks mined")):
+        best = max(players, key=lambda p: p[key])
+        if best[key]:
+            out.setdefault(best["name"], []).append(label)
+    return out
+
+
+def render_pack(p):
+    e = html.escape
+    path = f"packs/{p['file']}"
+    url = SITE_URL.rstrip("/") + "/" + path
+    icon = f'<img class="packicon" src="{e(p["icon"])}" alt="">' if p["icon"] else ""
+    return f"""
+    <li class="pack" data-pack="{e(path)}">
+      {icon}
+      <div class="packbody">
+        <h3>{e(p['name'])} <span class="ver">v{p['version']}</span></h3>
+        <span class="addr"><code class="packurl">{e(url)}</code>{copy_button(path, "Copy the pack link", relative=True)}</span>
+        <div class="buttons">
+          <a class="btn primary prism" href="prismlauncher://import?url={quote(url, safe='')}">Open in Prism</a>
+          <a class="btn" href="{e(path)}" download>Download</a>
+        </div>
+      </div>
+    </li>"""
 
 
 def render(servers, packs):
     e = html.escape
-    cards = []
-    for s in servers:
-        if s["online"]:
-            count, cap, names = s["online"]
-            who = f"{count} / {cap}" + (f": {e(', '.join(names))}" if names else "")
-        else:
-            who = "-"
-        rows = "".join(
-            f"<tr><td>{e(r['name'])}</td><td>{r['hours']:.1f}</td>"
-            f"<td>{r['km']:.1f}</td><td>{r['jumps']:,}</td></tr>"
-            for r in s["stats"][:10]
-        ) or '<tr><td colspan="4">No one has played yet.</td></tr>'
-        map_link = (
-            f'<p><a class="map" href="map/{e(s["name"])}/">Explore the map</a></p>'
-            if s["map"] else ""
-        )
-        cards.append(f"""
-  <section class="card">
-    <h2><span class="dot {e(s['status'])}"></span>{e(s['name'])}.lan</h2>
-    <p class="motd">{e(s['motd'])}</p>
-    {map_link}
-    <dl>
-      <dt>Status</dt><dd>{e(s['status'])}</dd>
-      <dt>Playing now</dt><dd>{who}</dd>
-      <dt>Up for</dt><dd>{ago(s['uptime']) if s['uptime'] is not None else '-'}</dd>
-      <dt>World size</dt><dd>{human_bytes(s['size'])}</dd>
-      <dt>Last backup</dt><dd>{backup_text(s['backup_ago'])}</dd>
-    </dl>
-    <table>
-      <thead><tr><th>Player</th><th>Hours</th><th>km traveled</th><th>Jumps</th></tr></thead>
-      <tbody>{rows}</tbody>
-    </table>
-  </section>""")
-    pack_links = "".join(
-        f'<li><a href="packs/{e(p)}">{e(p)}</a></li>' for p in packs
-    ) or "<li>No packs published yet.</li>"
+    players = everyone(servers)
+    crowns = awards(players)
+    cards = "".join(render_server(s, packs) for s in servers) or "<p>No servers yet.</p>"
+    people = "".join(render_player(p, crowns.get(p["name"], [])) for p in players) \
+        or '<p class="none">Nobody has played yet.</p>'
+    pack_items = "".join(render_pack(p) for p in packs) or "<li>No packs published yet.</li>"
+
+    splashes = list(SPLASHES)
+    total = sum(p["hours"] for p in players)
+    if total >= 1:
+        splashes.append(f"{total:,.0f} hours played!")
+    now_playing = sum(s["online"][0] for s in servers if s["online"])
+    if now_playing:
+        splashes += [f"{now_playing} playing right now!"] * 3
+    if players:
+        splashes.append(f"Hi, {players[0]['name']}!")
     updated = datetime.now().strftime("%Y-%m-%d %H:%M")
+
     return f"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="60">
+<noscript><meta http-equiv="refresh" content="60"></noscript>
 <title>mc.lan</title>
-<style>
-  :root {{ color-scheme: light dark; --bg:#f4f1ea; --fg:#2b2620; --card:#fff; --muted:#7a7166; --line:#e3ddd2; }}
-  @media (prefers-color-scheme: dark) {{ :root {{ --bg:#1c1a17; --fg:#ece6dc; --card:#26231f; --muted:#a39a8e; --line:#3a352f; }} }}
-  body {{ margin:0; font:16px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--fg); }}
-  main {{ max-width:960px; margin:0 auto; padding:24px 16px 48px; }}
-  h1 {{ margin:0 0 4px; font-size:28px; }}
-  .sub {{ color:var(--muted); margin:0 0 24px; }}
-  .grid {{ display:grid; gap:16px; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); }}
-  .card {{ background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 20px; }}
-  .card h2 {{ margin:0; font-size:20px; display:flex; align-items:center; gap:8px; }}
-  .motd {{ color:var(--muted); margin:2px 0 12px; }}
-  .dot {{ width:10px; height:10px; border-radius:50%; background:#9b9389; }}
-  .dot.online {{ background:#3f9b4f; }} .dot.starting {{ background:#d9a02b; }} .dot.unhealthy {{ background:#c9483c; }}
-  dl {{ display:grid; grid-template-columns:auto 1fr; gap:2px 12px; margin:0 0 12px; }}
-  dt {{ color:var(--muted); }} dd {{ margin:0; }}
-  table {{ width:100%; border-collapse:collapse; font-size:14px; }}
-  th, td {{ text-align:left; padding:4px 0; border-top:1px solid var(--line); }}
-  th {{ color:var(--muted); font-weight:500; }}
-  td:not(:first-child), th:not(:first-child) {{ text-align:right; }}
-  a {{ color:inherit; }}
-  .map {{ display:inline-block; padding:4px 12px; border:1px solid var(--line); border-radius:8px; text-decoration:none; }}
-  .map:hover {{ background:var(--bg); }}
-  footer {{ color:var(--muted); font-size:14px; margin-top:24px; }}
-</style>
+<link rel="icon" href="data:image/svg+xml,{quote(head('mc.lan').replace(' class="head"', ' xmlns="http://www.w3.org/2000/svg"'))}">
+<style>{CSS}</style>
 </head>
 <body>
-<main>
-  <h1>mc.lan</h1>
-  <p class="sub">Servers on the house network. Join from Prism using the server's name.</p>
-  <div class="grid">{''.join(cards) or '<p>No servers yet.</p>'}
+<header class="hero" style="--grass:{texture('dirt', grass=True)}">
+  <div class="topin">
+    <h1>mc.lan</h1>
+    <p class="splash" data-splashes="{e(json.dumps(splashes))}">{e(random.choice(splashes))}</p>
+    <p class="sub">Minecraft servers on the house network. Pick one, type its name in Multiplayer, and play.</p>
   </div>
-  <section class="card" style="margin-top:16px">
-    <h2>Modpacks</h2>
-    <p class="motd">In Prism: Add Instance, Import, then paste the link.</p>
-    <ul>{pack_links}</ul>
+</header>
+<main>
+  <div class="grid">{cards}
+  </div>
+
+  <h2 class="section">Players</h2>
+  <div class="grid players">{people}
+  </div>
+
+  <h2 class="section" id="packs">Modpacks</h2>
+  <section class="card packs">
+    <p class="motd"><b>Open in Prism</b> imports the pack in one click (Prism 11 or newer).
+      Or in Prism: Add Instance, Import, then paste the link.</p>
+    <ul>{pack_items}</ul>
   </section>
-  <footer>Updated {updated}. Refreshes every minute; data updates every 5 minutes.</footer>
+  <footer>Updated {updated}. The page refreshes every minute; the numbers change every 5 minutes.</footer>
 </main>
+<div class="toast" role="status" aria-live="polite"></div>
+<script>{JS}</script>
 </body>
 </html>
+"""
+
+
+CSS = """
+:root { color-scheme: light dark;
+  --bg:#cfe8ff; --bg2:#eef6ff; --fg:#26221d; --card:#fffdf8; --muted:#6f675d; --line:#e2dccf;
+  --ink:#1d1a16; --shadow:rgba(30,20,10,.28); --accent:#3f9b4f; --gold:#ffe14d; }
+@media (prefers-color-scheme: dark) { :root {
+  --bg:#0e1430; --bg2:#1b2448; --fg:#ece6dc; --card:#242a3c; --muted:#a8a092; --line:#383f55;
+  --ink:#05070f; --shadow:rgba(0,0,0,.5); } }
+* { box-sizing:border-box; }
+body { margin:0; font:16px/1.5 system-ui, sans-serif; color:var(--fg);
+  background:linear-gradient(var(--bg), var(--bg2) 600px) fixed; }
+main { max-width:1100px; margin:0 auto; padding:24px 16px 48px; }
+h1, h2, h3, .badge, .title, .btn, .splash, .hours b, .nums b {
+  font-family:ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+a { color:inherit; }
+
+.hero { position:relative; padding:28px 16px 64px; overflow:hidden; }
+.hero::after { content:""; position:absolute; left:0; right:0; bottom:0; height:40px;
+  background-image:var(--grass); background-size:40px 40px; image-rendering:pixelated;
+  border-top:3px solid var(--ink); }
+.topin { max-width:1100px; margin:0 auto; position:relative; }
+h1 { margin:0; font-size:clamp(44px, 9vw, 76px); line-height:1; color:#fff; letter-spacing:2px;
+  text-shadow:4px 4px 0 #3f3f3f, 0 0 1px #000; -webkit-text-stroke:2px #222; paint-order:stroke fill; }
+.sub { margin:10px 0 0; max-width:560px; color:var(--fg); font-weight:500; }
+.splash { position:absolute; left:min(300px, 52vw); top:40px; margin:0; color:var(--gold);
+  font-weight:700; font-size:18px; text-shadow:2px 2px 0 #3f3f00; transform:rotate(-14deg);
+  transform-origin:left center; white-space:nowrap; animation:pulse .5s ease-in-out infinite alternate;
+  cursor:pointer; user-select:none; }
+@keyframes pulse { to { transform:rotate(-14deg) scale(1.08); } }
+@media (prefers-reduced-motion: reduce) { .splash, .dot.online, .live::before { animation:none !important; } }
+
+.grid { display:grid; gap:20px; grid-template-columns:repeat(auto-fit, minmax(310px, 1fr)); }
+.card { background:var(--card); border:3px solid var(--ink); box-shadow:6px 6px 0 var(--shadow);
+  overflow:hidden; }
+h2.section { margin:40px 0 14px; font-size:26px; text-shadow:2px 2px 0 var(--shadow); }
+
+.banner { display:flex; align-items:center; justify-content:space-between; gap:8px;
+  padding:14px 16px; min-height:64px; background-size:48px 48px; image-rendering:pixelated;
+  border-bottom:3px solid var(--ink); }
+.banner h2 { margin:0; font-size:24px; color:#fff; display:flex; align-items:center; gap:10px;
+  text-shadow:2px 2px 0 #222, -1px -1px 0 #222, 1px -1px 0 #222, -1px 1px 0 #222; }
+.badge { background:rgba(0,0,0,.6); color:#fff; padding:3px 8px; font-size:13px; white-space:nowrap; }
+.badge.quiet { color:#ccc; }
+.body { padding:14px 16px 16px; }
+.motd { color:var(--muted); margin:0 0 12px; }
+.dot { width:14px; height:14px; background:#8a8a8a; border:2px solid #222; flex:none; }
+.dot.online { background:#4fd25f; box-shadow:0 0 0 0 #4fd25f; animation:glow 1.6s infinite; }
+.dot.starting { background:#f2b632; } .dot.unhealthy { background:#e0473a; }
+@keyframes glow { 70% { box-shadow:0 0 0 8px rgba(79,210,95,0); } 100% { box-shadow:0 0 0 0 rgba(79,210,95,0); } }
+
+.mapprev { position:relative; display:block; aspect-ratio:2 / 1; background:#1f1f1f;
+  border:3px solid var(--ink); overflow:hidden; margin-bottom:12px; text-decoration:none;
+  background-size:32px 32px; image-rendering:pixelated; }
+.mapprev img { position:absolute; image-rendering:pixelated; transition:transform .3s; }
+a.mapprev:hover img { transform:scale(1.04); }
+.mapprev .maplabel { position:absolute; right:8px; bottom:8px; background:rgba(0,0,0,.7); color:#fff;
+  padding:3px 8px; font-size:13px; font-weight:600; }
+.mapprev.empty .maplabel { left:8px; right:8px; text-align:center; }
+.mapprev .spawn { position:absolute; width:12px; height:12px; margin:-6px 0 0 -6px; background:#ff3b3b;
+  border:2px solid #fff; box-shadow:0 0 0 2px #000; transform:rotate(45deg); }
+
+.join { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; margin-bottom:10px; }
+.addr { display:inline-flex; align-items:center; gap:2px; background:var(--bg2); border:2px solid var(--line);
+  padding:1px 2px 1px 8px; max-width:100%; }
+.addr code { font-size:15px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.how { color:var(--muted); font-size:14px; }
+.ver { color:var(--muted); font-size:13px; font-weight:400; }
+.copy { border:0; background:none; color:var(--muted); cursor:pointer; padding:4px; display:inline-flex; }
+.copy:hover { color:var(--fg); }
+.copy svg { width:18px; height:18px; }
+.copy.done { color:var(--accent); }
+
+.playing { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
+.playing .who { display:inline-flex; align-items:center; gap:6px; background:rgba(79,210,95,.16);
+  border:2px solid rgba(79,210,95,.6); padding:2px 8px 2px 3px; font-weight:600; font-size:14px; }
+.head { width:56px; height:56px; border:3px solid var(--ink); flex:none; background:#000; }
+.head.sm { width:22px; height:22px; border-width:2px; }
+dl { display:grid; grid-template-columns:auto 1fr; gap:2px 12px; margin:0 0 12px; font-size:15px; }
+dt { color:var(--muted); } dd { margin:0; }
+h3 { margin:0; font-size:15px; }
+.body h3 { color:var(--muted); font-weight:600; margin-bottom:4px; }
+ol.top { margin:0; padding:0; list-style:none; }
+ol.top li { display:flex; align-items:center; gap:8px; padding:3px 0; border-top:1px solid var(--line); font-size:15px; }
+ol.top li span { flex:1; }
+.none { color:var(--muted); }
+
+.player { padding:16px; position:relative; }
+.player .who { display:flex; align-items:center; gap:12px; }
+.player h3 { font-size:20px; }
+.title { display:inline-block; margin-top:2px; background:var(--accent); color:#fff; padding:1px 8px;
+  font-size:13px; text-shadow:1px 1px 0 rgba(0,0,0,.4); }
+.hours { margin:12px 0 4px; color:var(--muted); }
+.hours b { font-size:36px; color:var(--fg); margin-right:4px; }
+.facts { margin:0 0 10px; padding:0; list-style:none; font-size:15px; }
+.nums { display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-bottom:10px; }
+.nums span { background:var(--bg2); border:2px solid var(--line); padding:6px 4px; text-align:center;
+  font-size:12px; color:var(--muted); line-height:1.2; }
+.nums b { display:block; font-size:17px; color:var(--fg); margin-bottom:2px; }
+.award { display:inline-block; margin:0 6px 6px 0; background:var(--gold); color:#3a3000; border:2px solid #b89b00;
+  padding:0 6px; font-size:13px; font-weight:700; }
+.award::before { content:"\\1F3C6  "; }
+.seen { margin:4px 0 0; color:var(--muted); font-size:14px; }
+.live { color:var(--accent); font-weight:700; }
+.live::before { content:""; display:inline-block; width:9px; height:9px; margin-right:6px; background:#4fd25f;
+  border:1px solid #222; animation:glow 1.6s infinite; }
+
+.packs { padding:16px 20px; }
+.packs ul { list-style:none; margin:0; padding:0; }
+.pack { display:flex; gap:14px; align-items:flex-start; padding-top:12px; border-top:2px solid var(--line); }
+.packicon { width:64px; height:64px; image-rendering:pixelated; border:3px solid var(--ink); flex:none; }
+.packbody { min-width:0; flex:1; }
+.packbody h3 { font-size:20px; margin-bottom:6px; }
+.buttons { display:flex; flex-wrap:wrap; gap:10px; margin-top:10px; }
+.btn { display:inline-block; padding:6px 16px; color:#fff; text-decoration:none; font-weight:700;
+  background:#7c7c7c; border:2px solid #000; text-shadow:2px 2px 0 #3a3a3a;
+  box-shadow:inset 2px 2px 0 #b5b5b5, inset -2px -3px 0 #4c4c4c; }
+.btn:hover { background:#7f8cc9; box-shadow:inset 2px 2px 0 #b9c3f2, inset -2px -3px 0 #4f5a92; }
+.btn.primary { background:#4a9a3c; box-shadow:inset 2px 2px 0 #87d36f, inset -2px -3px 0 #2c6421; }
+.btn.primary:hover { background:#56b046; }
+.btn:active { box-shadow:inset -2px -2px 0 #b5b5b5, inset 2px 3px 0 #4c4c4c; }
+
+.toast { position:fixed; left:50%; bottom:24px; transform:translate(-50%, 120px); background:#222; color:#fff;
+  border:3px solid #000; box-shadow:inset 2px 2px 0 #555; padding:8px 16px; font-weight:600;
+  transition:transform .2s; pointer-events:none; max-width:90vw; overflow-wrap:anywhere; }
+.toast.show { transform:translate(-50%, 0); }
+footer { color:var(--muted); font-size:14px; margin-top:32px; }
+@media (max-width: 520px) { .nums { grid-template-columns:repeat(2, 1fr); } .splash { font-size:15px; } }
+"""
+
+JS = r"""
+// Refresh every minute while someone is looking, not while the tab is hidden.
+// First, so nothing below can stop it.
+setInterval(function () { if (!document.hidden) location.reload(); }, 60000);
+(function () {
+  var toast = document.querySelector('.toast'), timer;
+  function say(text) {
+    toast.textContent = text; toast.classList.add('show');
+    clearTimeout(timer); timer = setTimeout(function () { toast.classList.remove('show'); }, 1800);
+  }
+  // http://mc.lan isn't a secure context, so navigator.clipboard is often
+  // missing: fall back to selecting hidden text and copying it.
+  function copy(text) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+    return new Promise(function (ok, fail) {
+      var t = document.createElement('textarea');
+      t.value = text; t.setAttribute('readonly', ''); t.style.position = 'fixed'; t.style.opacity = '0';
+      document.body.appendChild(t); t.select();
+      var done = false; try { done = document.execCommand('copy'); } catch (e) {}
+      t.remove(); done ? ok() : fail();
+    });
+  }
+  // Pack links use the address this page was opened at (mc.lan or an IP).
+  document.querySelectorAll('[data-pack]').forEach(function (li) {
+    var url = new URL(li.dataset.pack, location.href).href;
+    li.querySelector('.packurl').textContent = url;
+    li.querySelector('.prism').href = 'prismlauncher://import?url=' + encodeURIComponent(url);
+  });
+  document.addEventListener('click', function (ev) {
+    var b = ev.target.closest('[data-copy]');
+    if (b) {
+      var text = b.dataset.rel ? new URL(b.dataset.copy, location.href).href : b.dataset.copy;
+      copy(text).then(function () {
+        b.classList.add('done'); setTimeout(function () { b.classList.remove('done'); }, 1500);
+        say('Copied ' + text);
+      }, function () { say('Could not copy. Select the text instead.'); });
+      return;
+    }
+    if (ev.target.closest('.prism')) say('Opening Prism… (it asks before importing)');
+  });
+  var splash = document.querySelector('.splash'), lines = JSON.parse(splash.dataset.splashes);
+  function pick() { splash.textContent = lines[Math.floor(Math.random() * lines.length)]; }
+  pick(); splash.addEventListener('click', pick);
+})();
 """
 
 
