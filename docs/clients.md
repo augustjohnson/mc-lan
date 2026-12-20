@@ -6,8 +6,9 @@ with the server's name.
 
 ## copper.lan
 
-1. Prism: Add Instance, Import, then paste the pack link from http://mc.lan
-   (for example `http://mc.lan/packs/copper-v2.mrpack`).
+1. On http://mc.lan, click **Open in Prism** next to the pack (Prism 11 or
+   newer; it asks before importing). Or in Prism: Add Instance, Import, then
+   paste the pack link (the copy button next to it copies it).
 2. Rename the instance `copper.lan`.
 3. Settings: give it 4 to 6 GB of memory (Create likes memory).
 4. Launch and open Multiplayer. `copper.lan` is already in the list (packs
@@ -52,8 +53,8 @@ once, then bookmark it. In Firefox you can make plain `mc.lan` work: in
 `about:config`, add a Boolean `browser.fixup.domainsuffixwhitelist.lan` set
 to `true`.
 
-The world map is at http://mc.lan/map/copper/, also linked from the status
-page. Put up a sign starting with `[map]` and it shows on the map within 5
+The world map is at http://mc.lan/map/copper/: click the map picture on the
+status page. Put up a sign starting with `[map]` and it shows on the map within 5
 minutes.
 
 ## If it won't connect

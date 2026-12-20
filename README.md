@@ -6,8 +6,9 @@ no babysitting.
 - **copper.lan**: Create, Aeronautics and vanilla-style furniture, creative mode.
 - **sand.lan**: vanilla, the newest snapshot, creative. The kids are operators.
 - **dirt.lan**: vanilla, the newest release, survival, with a starter chest.
-- **http://mc.lan**: status page with who's playing, uptime, backups,
-  player stats, and modpack download links.
+- **http://mc.lan**: status page with who's playing, a map preview of each
+  world, everyone's stats (hours, favorite server, a title from how they
+  play), copyable server addresses, and "Open in Prism" links for modpacks.
 - **http://mc.lan/map/copper/** (and `/sand/`, `/dirt/`): top-down maps of
   the worlds to explore, redrawn every 5 minutes.
 
