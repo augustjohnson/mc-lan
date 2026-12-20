@@ -63,9 +63,25 @@ Short record of what was chosen and why. Simplicity and reliability win ties.
 - **The site also hosts the modpack files** at `http://mc.lan/packs/`, so
   players import from a LAN URL.
 
+## Maps
+
+- **MinedMap, run from cron, outside the server.** A 2.5 MB renderer that
+  reads the world's region files and writes static tiles plus a viewer that
+  Caddy serves. After the first render it redraws only changed regions, in
+  seconds, using under 100 MB of memory. BlueMap's 3D map is far heavier;
+  server-side maps (squaremap, BlueMap as a mod) would mean a new pack for
+  everyone and another mod that can take the server down.
+- **Vanilla blocks only, accepted.** MinedMap doesn't know modded blocks, so
+  Create machines and furniture are missing from the map. Builds still show.
+- **No live player dots.** Those need a server mod.
+- **The pinned release is downloaded by `bin/mc-map` and checked by SHA-256.**
+  It isn't in the Ubuntu archive, and a hash in the repo means the box runs
+  exactly what was reviewed.
+- **Signs starting with `[map]` become markers**, so kids can label builds.
+
 ## Deferred
 
 - **Paper with Multiverse, GriefPrevention, CoreProtect, LuckPerms, ViaVersion**
   for vanilla worlds (dirt, sand, grass) at `mc.lan`.
-- **Maps** (BlueMap), linked from the status page.
+- **Live player positions** (squaremap mod), if wanted later.
 - **Packwiz** for automatic client mod sync, if re-importing packs gets old.

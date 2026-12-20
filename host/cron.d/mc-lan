@@ -9,5 +9,9 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # Every 5 minutes: rewrite the http://mc.lan status page.
 */5 * * * * root /opt/mc-lan/bin/mc-status 2>&1 | logger -t mc-lan
 
+# Every 5 minutes, offset from the status page: redraw changed parts of the
+# http://mc.lan/map/ world maps.
+2-59/5 * * * * root /opt/mc-lan/bin/mc-map 2>&1 | logger -t mc-lan
+
 # Nightly: back up worlds to the USB drive (before the 04:00 update reboot).
 17 3 * * * root /opt/mc-lan/bin/mc-backup 2>&1 | logger -t mc-lan

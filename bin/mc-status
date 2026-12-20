@@ -8,6 +8,7 @@ For each server folder under MC_DATA (the container has the same name):
   - players online (RCON `list`)
   - world size, and per-player stats from the world's stats/*.json
   - newest backup on the USB drive
+Links each server's world map once bin/mc-map has drawn it.
 Also copies packs/*.mrpack so players can import them from http://mc.lan/packs/,
 linking only the newest version of each pack.
 
@@ -169,6 +170,7 @@ def gather(name):
         "size": dir_size(os.path.join(server_dir, world)),
         "backup_ago": None if backup is None else time.time() - backup,
         "stats": player_stats(server_dir, world),
+        "map": os.path.isfile(os.path.join(OUT, "map", name, "data", "info.json")),
     }
 
 
@@ -210,10 +212,15 @@ def render(servers, packs):
             f"<td>{r['km']:.1f}</td><td>{r['jumps']:,}</td></tr>"
             for r in s["stats"][:10]
         ) or '<tr><td colspan="4">No one has played yet.</td></tr>'
+        map_link = (
+            f'<p><a class="map" href="map/{e(s["name"])}/">Explore the map</a></p>'
+            if s["map"] else ""
+        )
         cards.append(f"""
   <section class="card">
     <h2><span class="dot {e(s['status'])}"></span>{e(s['name'])}.lan</h2>
     <p class="motd">{e(s['motd'])}</p>
+    {map_link}
     <dl>
       <dt>Status</dt><dd>{e(s['status'])}</dd>
       <dt>Playing now</dt><dd>{who}</dd>
@@ -256,6 +263,9 @@ def render(servers, packs):
   th, td {{ text-align:left; padding:4px 0; border-top:1px solid var(--line); }}
   th {{ color:var(--muted); font-weight:500; }}
   td:not(:first-child), th:not(:first-child) {{ text-align:right; }}
+  a {{ color:inherit; }}
+  .map {{ display:inline-block; padding:4px 12px; border:1px solid var(--line); border-radius:8px; text-decoration:none; }}
+  .map:hover {{ background:var(--bg); }}
   footer {{ color:var(--muted); font-size:14px; margin-top:24px; }}
 </style>
 </head>

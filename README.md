@@ -6,6 +6,8 @@ no babysitting.
 - **copper.lan**: Create, Aeronautics and vanilla-style furniture, creative mode.
 - **http://mc.lan**: status page with who's playing, uptime, backups,
   player stats, and modpack download links.
+- **http://mc.lan/map/copper/**: a top-down map of the world to explore,
+  redrawn every 5 minutes.
 - More servers later (see [roadmap](#roadmap)).
 
 ## How it works
@@ -34,6 +36,7 @@ compose.yaml          the servers
 bin/mc-reconcile      hourly: pull, sync host files, compose up
 bin/mc-backup         nightly: daily and monthly world backups
 bin/mc-status         every 5 min: writes the http://mc.lan status page
+bin/mc-map            every 5 min: redraws the world maps (MinedMap)
 bin/mc-pack           by hand, anywhere: builds a versioned .mrpack from a mod list
 bin/mc-lan-ad         always on: lists copper in Minecraft's LAN games list
 host/setup.sh         one-time bootstrap for a fresh Ubuntu box
@@ -73,6 +76,6 @@ the router's own config.
 
 - `mc.lan`: Paper with Multiverse (dirt survival, sand creative, grass superflat),
   claims and rollback (GriefPrevention, CoreProtect), ViaVersion.
-- Web maps (BlueMap) linked from the status page.
+- Live player positions on the map (squaremap), if the kids ask for them.
 
 See [docs/decisions.md](docs/decisions.md) for the reasoning behind each choice.

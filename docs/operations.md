@@ -13,6 +13,7 @@ All commands run on the box from `/opt/mc-lan` with sudo.
 | Who connected where | `docker logs router` |
 | LAN games list announcement | `docker logs lan-ad` |
 | Status page | http://mc.lan, or regenerate now with `sudo bin/mc-status` |
+| World map | http://mc.lan/map/copper/, or redraw now with `sudo bin/mc-map` |
 
 ## Status page
 
@@ -25,6 +26,22 @@ version of each pack; older files stay at their URLs for rollback.
 
 The page shows usernames, so keep port 80 off the internet (no port forward
 on the router).
+
+## Maps
+
+`bin/mc-map` runs every 5 minutes and draws each world with
+[MinedMap](https://github.com/neocturne/MinedMap) into
+`/var/lib/mc-lan/site/map/<server>/`. The status page links it once the
+first render finishes, which can take several minutes for a big world. Later
+runs redraw only what changed.
+
+- Only vanilla blocks show. Modded blocks (Create, furniture) are skipped.
+- A sign whose first line starts with `[map]` becomes a clickable marker.
+- MinedMap is downloaded once to `/var/lib/mc-lan/minedmap/` and checked
+  against the hash in `bin/mc-map`. To upgrade, change `VERSION` and both
+  hashes there (from the GitHub release page). The next run redraws every map.
+- Map broken or stale? `sudo rm -r /var/lib/mc-lan/site/map/copper` and the
+  next run draws it fresh.
 
 ## Changing things
 
