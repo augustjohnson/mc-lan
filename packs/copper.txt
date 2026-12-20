@@ -1,0 +1,38 @@
+# copper.lan: Create plus vanilla-style building, creative mode.
+#
+# Build a new pack version with:  bin/mc-pack packs/copper.txt v2
+# Lines are Modrinth project slugs (the last part of the mod's URL).
+# Required dependencies are added automatically; list only what you want.
+
+minecraft = 1.21.1
+loader = neoforge
+
+# Create
+create                   # the point of the server
+create-aeronautics       # planes, balloons and cars (Max's pick); pulls in Sable
+interiors                # Create-friendly furniture and seats
+
+# Furniture and building
+macaws-furniture
+macaws-lights-and-lamps
+macaws-windows
+macaws-doors
+macaws-roofs
+macaws-paintings
+another-furniture        # vanilla-style furniture, actively maintained
+cluttered                # cozier, game-inspired furniture and decor
+
+# Food
+farmers-delight          # kitchens: stoves, cabinets, cutting boards
+create-central-kitchen   # lets Create machines do the cooking
+
+# Mobs
+alexs-mobs-continued     # maintained port of Alex's Mobs (animals only on peaceful)
+
+# Recipes
+jei                      # find any item or recipe
+
+# Performance
+modernfix                # server and client
+ferrite-core             # memory, server and client
+sodium                   # frame rate, client only

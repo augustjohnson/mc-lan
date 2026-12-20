@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Build a versioned .mrpack from a mod list, straight from Modrinth.
+
+    bin/mc-pack packs/copper.txt v2      -> packs/copper-v2.mrpack
+
+Run it on any computer with Python 3; it never touches the server. Standard
+library only.
+
+For each slug in the list it takes the newest Modrinth release for the pack's
+Minecraft version and loader, adds required dependencies, and records each
+file's download link, size and hashes. Everything installs on both sides
+except mods Modrinth marks as not running on a server (Sodium). The loader
+version is the newest NeoForge build for that Minecraft version.
+
+It refuses to overwrite an existing version: old packs are the rollback.
+"""
+import json
+import os
+import re
+import sys
+import urllib.parse
+import urllib.request
+import zipfile
+
+API = "https://api.modrinth.com/v2"
+NEOFORGE_MAVEN = "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml"
+UA = {"User-Agent": "augustjohnson/mc-lan (mc-pack)"}
+# Prefer stable builds; fall back to beta, then alpha, only when nothing else exists.
+CHANNELS = ("release", "beta", "alpha")
+
+
+def get(url):
+    req = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.read()
+
+
+def api(path):
+    return json.loads(get(API + path))
+
+
+def read_list(path):
+    settings, slugs = {}, []
+    for line in open(path):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if "=" in line:
+            k, v = (s.strip() for s in line.split("=", 1))
+            settings[k] = v
+        else:
+            slugs.append(line)
+    for k in ("minecraft", "loader"):
+        if k not in settings:
+            sys.exit(f"{path}: missing '{k} = ...'")
+    return settings, slugs
+
+
+def newest_version(project, mc, loader):
+    q = urllib.parse.urlencode({
+        "loaders": json.dumps([loader]),
+        "game_versions": json.dumps([mc]),
+    })
+    versions = api(f"/project/{project}/version?{q}")
+    for channel in CHANNELS:
+        found = [v for v in versions if v["version_type"] == channel]
+        if found:
+            return max(found, key=lambda v: v["date_published"])
+    return None
+
+
+def latest_neoforge(mc):
+    # NeoForge for Minecraft 1.21.1 is versioned 21.1.x.
+    prefix = ".".join(mc.split(".")[1:]) + "."
+    xml = get(NEOFORGE_MAVEN).decode()
+    builds = [v for v in re.findall(r"<version>([^<]+)</version>", xml)
+              if v.startswith(prefix) and "beta" not in v]
+    if not builds:
+        sys.exit(f"no NeoForge build found for Minecraft {mc}")
+    return max(builds, key=lambda v: [int(p) for p in v.split(".")])
+
+
+def env(project):
+    # Modrinth's side flags are set loosely by authors: libraries the client
+    # needs are marked "client unsupported", core mods "client optional" (which
+    # lets Prism skip them). Only trust "doesn't run on a server", for
+    # client-only mods like Sodium; everything else goes on both sides.
+    server = "unsupported" if project["server_side"] == "unsupported" else "required"
+    return {"client": "required", "server": server}
+
+
+def resolve(slugs, mc, loader):
+    chosen = {}          # project id -> (project, version, wanted_by)
+    queue = [(s, None, "list") for s in slugs]
+    while queue:
+        ref, version_id, wanted_by = queue.pop(0)
+        project = api(f"/project/{ref}")
+        pid = project["id"]
+        if version_id:
+            version = api(f"/version/{version_id}")
+        elif pid in chosen:
+            continue
+        else:
+            version = newest_version(pid, mc, loader)
+            if not version:
+                sys.exit(f"{project['slug']} (wanted by {wanted_by}) has no {loader} {mc} build")
+        if pid in chosen:
+            have = chosen[pid][1]
+            if have["id"] != version["id"]:
+                sys.exit(f"{project['slug']}: {wanted_by} needs {version['version_number']}, "
+                         f"but {chosen[pid][2]} picked {have['version_number']}")
+            continue
+        chosen[pid] = (project, version, wanted_by)
+        for dep in version["dependencies"]:
+            if dep["dependency_type"] != "required":
+                continue
+            dep_ref = dep.get("project_id")
+            if not dep_ref and dep.get("version_id"):
+                dep_ref = api(f"/version/{dep['version_id']}")["project_id"]
+            if dep_ref:
+                queue.append((dep_ref, dep.get("version_id"), project["slug"]))
+
+    # A mod can declare others it breaks with; stop rather than ship that.
+    for project, version, _ in chosen.values():
+        for dep in version["dependencies"]:
+            if dep["dependency_type"] == "incompatible" and dep.get("project_id") in chosen:
+                other = chosen[dep["project_id"]][0]["slug"]
+                sys.exit(f"{project['slug']} says it is incompatible with {other}")
+    return list(chosen.values())
+
+
+def file_entry(project, version):
+    f = next((f for f in version["files"] if f["primary"]), version["files"][0])
+    return {
+        "path": "mods/" + f["filename"],
+        "hashes": {"sha1": f["hashes"]["sha1"], "sha512": f["hashes"]["sha512"]},
+        "env": env(project),
+        "downloads": [f["url"]],
+        "fileSize": f["size"],
+    }
+
+
+def main():
+    if len(sys.argv) != 3 or not re.fullmatch(r"v\d+", sys.argv[2]):
+        sys.exit("usage: bin/mc-pack packs/<name>.txt v<N>")
+    list_path, tag = sys.argv[1], sys.argv[2]
+    name = os.path.splitext(os.path.basename(list_path))[0]
+    out = os.path.join(os.path.dirname(list_path), f"{name}-{tag}.mrpack")
+    if os.path.exists(out):
+        sys.exit(f"{out} already exists; never overwrite a pack, use the next version")
+
+    settings, slugs = read_list(list_path)
+    mc, loader = settings["minecraft"], settings["loader"]
+    if loader != "neoforge":
+        sys.exit(f"loader '{loader}' not supported yet (only neoforge)")
+
+    mods = resolve(slugs, mc, loader)
+    mods.sort(key=lambda m: m[0]["slug"])
+    index = {
+        "formatVersion": 1,
+        "game": "minecraft",
+        "versionId": tag,
+        "name": name,
+        "summary": f"{name}.lan, Minecraft {mc} {loader}",
+        "files": [file_entry(p, v) for p, v, _ in mods],
+        "dependencies": {"minecraft": mc, "neoforge": latest_neoforge(mc)},
+    }
+
+    # packs/<name>.png becomes the Prism instance icon.
+    icon = os.path.splitext(list_path)[0] + ".png"
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("modrinth.index.json", json.dumps(index, indent=2) + "\n")
+        if os.path.exists(icon):
+            z.write(icon, "icon.png")
+
+    print(f"{out}: Minecraft {mc}, NeoForge {index['dependencies']['neoforge']}, {len(mods)} mods")
+    for project, version, wanted_by in mods:
+        where = "client only" if project["server_side"] == "unsupported" else ""
+        extra = "" if wanted_by == "list" else f"(for {wanted_by})"
+        print(f"  {project['slug']:<26} {version['version_number']:<30} "
+              f"{version['version_type']:<8} {where or extra}")
+
+
+if __name__ == "__main__":
+    main()
