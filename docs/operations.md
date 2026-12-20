@@ -20,7 +20,8 @@ All commands run on the box from `/opt/mc-lan` with sudo.
 which the `site` container serves on port 80. It reads only what the servers
 already produce: container state, the RCON `list` command, each world's
 `stats/*.json`, and the newest backup. It also copies `packs/*.mrpack` to
-`http://mc.lan/packs/` for Prism imports.
+`http://mc.lan/packs/` for Prism imports. The page links only the newest
+version of each pack; older files stay at their URLs for rollback.
 
 The page shows usernames, so keep port 80 off the internet (no port forward
 on the router).
