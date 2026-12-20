@@ -35,6 +35,9 @@ services:
       MODRINTH_MODPACK: ${COPPER_PACK:?set COPPER_PACK in .env}
       MEMORY: 6G
       MOTD: "copper.lan - Create & furniture"
+      # Server-list picture; the same file is the pack's Prism icon.
+      ICON: /packs/copper.png
+      OVERRIDE_ICON: "true"
       MODE: creative
       FORCE_GAMEMODE: "true"
       DIFFICULTY: peaceful

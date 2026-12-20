@@ -32,8 +32,13 @@ Short record of what was chosen and why. Simplicity and reliability win ties.
   this server never auto-upgrades.
 - **Creative and peaceful, forced for everyone.** Kids build without operator
   rights, so nobody has `/kill` or `/fill` over anyone else.
-- **One `.mrpack` defines the server and every client.** Built and edited in
-  Prism, versioned by filename, so server and clients can't drift.
+- **One `.mrpack` defines the server and every client.** Versioned by
+  filename, so server and clients can't drift.
+- **A hand-picked mod list, not an off-the-shelf pack.** The popular Create
+  packs (Create+, Homestead) carry 150 to 380 mods built for survival; copper
+  is creative and needs about 20. `bin/mc-pack` builds the `.mrpack` from
+  `packs/copper.txt` using Modrinth's API, so the list is a readable diff and
+  rebuilding needs no clicking through Prism.
 - **Images update only on `docker compose pull`.** Nothing changes versions
   behind your back.
 
