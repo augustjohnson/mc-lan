@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Render each server's world as a 2D web map at http://mc.lan/map/<server>/.
+
+Runs every 5 minutes from /etc/cron.d/mc-lan. Standard library only.
+
+Uses MinedMap (https://github.com/neocturne/MinedMap), a small renderer that
+reads the world's region files and writes map tiles plus a browser viewer. It
+never touches the running server: no mod, no RCON. After the first full render
+it only redraws regions that changed, which usually takes a second or two.
+
+MinedMap knows vanilla blocks only. Modded blocks (Create, furniture) are left
+off the map, so you see what's under them.
+
+Signs whose text starts with [map] become markers: click one to read it.
+
+The pinned release is downloaded once into TOOLS and checked against the
+SHA-256 below. To upgrade, change VERSION and both hashes (they are on the
+GitHub release page); the next run installs it and redraws every map.
+
+Folders with a dot in the name (like copper.broken during a restore) are ignored.
+"""
+import fcntl
+import hashlib
+import io
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import urllib.request
+import zipfile
+
+DATA = os.environ.get("MC_DATA", "/srv/mc")
+OUT = os.environ.get("MC_SITE", "/var/lib/mc-lan/site")
+TOOLS = os.environ.get("MC_TOOLS", "/var/lib/mc-lan/minedmap")
+
+VERSION = "2.9.0"
+RELEASE = f"https://github.com/neocturne/MinedMap/releases/download/v{VERSION}"
+BINARY_ZIP = (f"MinedMap-{VERSION}-x86_64-unknown-linux-gnu.zip",
+              "db2f9978c4c1f1bcf74cbc6b4e37b01f70e9eec4fa261194d0bbc7dcfcfc2e98")
+VIEWER_ZIP = (f"MinedMap-{VERSION}-viewer.zip",
+              "fd6159406bf7968daf7650fced7a0e3358f125e1d6fd3147981e504014bb59da")
+
+# Leave the CPU to the Minecraft server: low priority, two threads.
+JOBS = os.environ.get("MC_MAP_JOBS", "2")
+SIGNS = [
+    "--sign-filter", r"(?i)^\s*\[map\]",
+    "--sign-transform", r"s/(?i)^\s*\[map\]\s*//",
+]
+
+
+def log(msg):
+    print(f"mc-map: {msg}", flush=True)
+
+
+def fetch(filename, sha256):
+    with urllib.request.urlopen(f"{RELEASE}/{filename}", timeout=60) as r:
+        body = r.read()
+    digest = hashlib.sha256(body).hexdigest()
+    if digest != sha256:
+        raise RuntimeError(f"{filename}: SHA-256 {digest}, expected {sha256}")
+    return zipfile.ZipFile(io.BytesIO(body))
+
+
+def install():
+    """Return (binary, viewer dir) for VERSION, downloading it the first time."""
+    home = os.path.join(TOOLS, VERSION)
+    binary = os.path.join(home, "minedmap")
+    viewer = os.path.join(home, "viewer")
+    if os.path.isfile(binary) and os.path.isfile(os.path.join(viewer, "index.html")):
+        return binary, viewer
+
+    if platform.machine() != "x86_64":
+        raise RuntimeError(f"no MinedMap build for {platform.machine()} is pinned")
+    log(f"installing MinedMap {VERSION}")
+    tmp = home + ".tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(os.path.join(tmp, "viewer"))
+
+    with fetch(*BINARY_ZIP) as z:
+        entry = next(n for n in z.namelist() if os.path.basename(n) == "minedmap")
+        with z.open(entry) as src, open(os.path.join(tmp, "minedmap"), "wb") as dst:
+            shutil.copyfileobj(src, dst)
+    os.chmod(os.path.join(tmp, "minedmap"), 0o755)
+
+    # The viewer is a folder (index.html, js, css) somewhere inside the zip.
+    with fetch(*VIEWER_ZIP) as z:
+        index = next(n for n in z.namelist() if os.path.basename(n) == "index.html")
+        root = os.path.dirname(index)
+        for name in z.namelist():
+            rel = os.path.relpath(name, root) if root else name
+            if name.endswith("/") or rel.startswith(".."):
+                continue
+            target = os.path.join(tmp, "viewer", rel)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with z.open(name) as src, open(target, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+
+    shutil.rmtree(home, ignore_errors=True)
+    os.replace(tmp, home)
+    return binary, viewer
+
+
+def world_dir(server_dir):
+    level = "world"
+    try:
+        with open(os.path.join(server_dir, "server.properties"), encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("level-name="):
+                    level = line.split("=", 1)[1].strip() or level
+    except OSError:
+        pass
+    return os.path.join(server_dir, level)
+
+
+def publish_viewer(viewer, dest):
+    """Copy the viewer next to the map data. A new MinedMap version starts the
+    map over, since the tile data may not carry across versions."""
+    stamp = os.path.join(dest, ".minedmap-version")
+    try:
+        with open(stamp, encoding="utf-8") as f:
+            current = f.read().strip()
+    except OSError:
+        current = None
+    if current == VERSION:
+        return
+    if current is not None:
+        log(f"{dest}: MinedMap {current} -> {VERSION}, redrawing from scratch")
+    shutil.rmtree(dest, ignore_errors=True)
+    shutil.copytree(viewer, dest)
+    with open(stamp, "w", encoding="utf-8") as f:
+        f.write(VERSION + "\n")
+
+
+def render(binary, viewer, name):
+    world = world_dir(os.path.join(DATA, name))
+    if not os.path.isfile(os.path.join(world, "level.dat")):
+        return True  # no world yet (first start); nothing to draw
+    dest = os.path.join(OUT, "map", name)
+    publish_viewer(viewer, dest)
+    cmd = ["nice", "-n", "19", binary, "--jobs", JOBS, *SIGNS, world, os.path.join(dest, "data")]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        log(f"{name}: minedmap failed ({result.returncode})")
+        for line in (result.stderr or result.stdout).strip().splitlines()[-10:]:
+            log(f"  {line}")
+        return False
+    return True
+
+
+def main():
+    os.makedirs(TOOLS, exist_ok=True)
+    # The first render of a big world can outlast the 5-minute cron; skip
+    # instead of piling up.
+    lock = open(os.path.join(TOOLS, ".lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return 0
+
+    try:
+        binary, viewer = install()
+    except Exception as e:  # network down, bad hash: keep the old maps
+        log(f"ERROR: could not install MinedMap {VERSION}: {e}")
+        return 1
+
+    names = sorted(
+        d for d in os.listdir(DATA)
+        if "." not in d and os.path.isdir(os.path.join(DATA, d))
+    ) if os.path.isdir(DATA) else []
+    ok = all([render(binary, viewer, n) for n in names])
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

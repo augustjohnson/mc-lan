@@ -20,6 +20,18 @@ instance (worlds live on the server, so nothing is lost).
 Players can add client-only extras (shaders, minimaps) to their own instance.
 The server doesn't care.
 
+## Opening http://mc.lan
+
+Browsers search for `mc.lan` instead of opening it, because `.lan` isn't a
+real internet domain. Type `mc.lan/` (with the slash) or `http://mc.lan`
+once, then bookmark it. In Firefox you can make plain `mc.lan` work: in
+`about:config`, add a Boolean `browser.fixup.domainsuffixwhitelist.lan` set
+to `true`.
+
+The world map is at http://mc.lan/map/copper/, also linked from the status
+page. Put up a sign starting with `[map]` and it shows on the map within 5
+minutes.
+
 ## If it won't connect
 
 - Not under "local network": the computer is on another network (guest
