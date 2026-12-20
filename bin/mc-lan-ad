@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Announce a server in Minecraft's "Scanning for games on your local network" list.
+
+Runs as the lan-ad container on the host's network (compose.yaml). The
+servers can't do this themselves: their announcements stay inside Docker's
+private network and never reach the house.
+
+Minecraft clients listen for UDP multicast on 224.0.2.60:4445. Every 1.5
+seconds this sends the same message an "Open to LAN" world does:
+
+    [MOTD]copper.lan - Create & furniture[/MOTD][AD]25565[/AD]
+
+The client joins the sender's IP on that port. A bare IP carries no hostname,
+so mc-router sends it to its DEFAULT server: only that server can be
+advertised this way. Standard library only.
+
+    LAN_MOTD="copper.lan - Create & furniture" bin/mc-lan-ad
+"""
+import os
+import socket
+import sys
+import time
+
+GROUP, PORT = "224.0.2.60", 4445
+INTERVAL = 1.5
+
+
+def main():
+    motd = os.environ.get("LAN_MOTD", "").strip()
+    port = os.environ.get("LAN_PORT", "25565").strip()
+    if not motd or not port.isdigit():
+        sys.exit("mc-lan-ad: set LAN_MOTD (and LAN_PORT if not 25565)")
+    message = f"[MOTD]{motd}[/MOTD][AD]{port}[/AD]".encode()
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    # TTL 1: the house LAN only, never past the router.
+    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
+    print(f"mc-lan-ad: announcing {motd!r} on port {port}", flush=True)
+
+    failing = False
+    while True:
+        try:
+            sock.sendto(message, (GROUP, PORT))
+            if failing:
+                print("mc-lan-ad: sending again", flush=True)
+                failing = False
+        except OSError as err:
+            # No network yet (early boot, cable out): keep trying quietly.
+            if not failing:
+                print(f"mc-lan-ad: send failed ({err}); retrying", flush=True)
+                failing = True
+        time.sleep(INTERVAL)
+
+
+if __name__ == "__main__":
+    main()

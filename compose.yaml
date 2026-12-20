@@ -53,6 +53,23 @@ services:
       - ${MC_DATA:-/srv/mc}/copper:/data
       - ./packs:/packs:ro
 
+  # Lists copper under "Scanning for games on your local network" in every
+  # Multiplayer screen in the house. Needs the host's network: announcements
+  # from inside Docker never reach the LAN. Clicking it joins the box by IP,
+  # which mc-router sends to its DEFAULT server, so advertise only that one.
+  lan-ad:
+    image: python:3.13-alpine
+    container_name: lan-ad
+    restart: unless-stopped
+    network_mode: host
+    init: true
+    command: ["python3", "/mc-lan-ad"]
+    environment:
+      LAN_MOTD: "copper.lan - Create & furniture"
+      LAN_PORT: "25565"
+    volumes:
+      - ./bin/mc-lan-ad:/mc-lan-ad:ro
+
   # http://mc.lan: static status page written by bin/mc-status every 5 minutes.
   site:
     image: caddy:2
