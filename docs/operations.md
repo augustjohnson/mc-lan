@@ -8,8 +8,9 @@ All commands run on the box from `/opt/mc-lan` with sudo.
 |---|---|
 | Is everything up? | `docker compose ps` |
 | Reconcile and backup logs | `journalctl -t mc-lan` |
-| Server log | `docker logs -f copper` |
+| Server log | `docker logs -f copper` (or `sand`, `dirt`) |
 | Server console | `docker exec -it copper rcon-cli` |
+| Version updates | `journalctl -t mc-lan \| grep mc-update` |
 | Who connected where | `docker logs router` |
 | LAN games list announcement | `docker logs lan-ad` |
 | Status page | http://mc.lan, or regenerate now with `sudo bin/mc-status` |
@@ -42,6 +43,37 @@ runs redraw only what changed.
   hashes there (from the GitHub release page). The next run redraws every map.
 - Map broken or stale? `sudo rm -r /var/lib/mc-lan/site/map/copper` and the
   next run draws it fresh.
+
+## Version updates (sand, dirt)
+
+`bin/mc-update` runs every 10 minutes. When Mojang publishes a new snapshot
+(sand) or release (dirt), it waits until nobody is on that server, backs it
+up (`bin/mc-backup sand`) and restarts it. The server downloads the new
+version as it starts.
+
+- Players still on it see a log line instead: `sand: X is out; waiting for
+  2 player(s) to leave`. Once they quit, it updates within 10 minutes.
+- sand and dirt share one image. It's pulled fresh only when both are
+  empty, because the hourly reconcile recreates every container still on an
+  older copy, kicking whoever is on it.
+- Update now, players or not: `docker restart sand`. Pulling the image by
+  hand restarts dirt too, within the hour.
+- A server that never finishes starting (crash loop, often a new version
+  needing newer Java) gets the newest image and is recreated, once a day:
+  `ERROR: sand: crash-looping` in the log. If that doesn't fix it, check
+  `docker logs sand`.
+- If a server comes back on the old version, the log says `still on ...`
+  and it won't try that version again. Check `docker logs sand`.
+- Snapshots upgrade a world one way only. If one breaks the world, restore
+  the backup taken just before (below), and set `VERSION` in `compose.yaml`
+  to the last good snapshot and remove its `mc-lan.update` label until
+  Mojang fixes it.
+- A new Minecraft version can come out before MinedMap supports it. The map
+  then skips new blocks until `bin/mc-map`'s `VERSION` is bumped.
+
+Operators: sand's come from `SAND_OPS`, copper's and dirt's from `OPS`, both
+in `.env`. To take operator rights away, also run
+`docker exec sand rcon-cli deop NAME` (the list only adds).
 
 ## Changing things
 
@@ -79,14 +111,17 @@ Delete `copper.broken` once the restored world looks right.
 
 ## Adding a server
 
-1. Add a service to `compose.yaml` (copy `copper`, change the name, data path and settings).
+1. Add a service to `compose.yaml` (copy `copper` for a modpack, `dirt` for
+   vanilla; change the name, data path and settings).
 2. Add `newname.lan=newname:25565` to the router's `MAPPING`.
 3. Add a `config domain` entry on OpenWrt (see `openwrt/dhcp.example`).
 4. Pack: add `server = newname.lan` to its mod list so the address is pre-filled.
-
-`lan-ad` advertises only the router's `DEFAULT` server. A click in the LAN
-list joins by bare IP, which carries no hostname, so mc-router can't tell
-servers apart. Advertising a second server would need its own port.
+5. Always on the newest version? Give it the label `mc-lan.update: snapshot`
+   or `release` (and `VERSION: SNAPSHOT` or `LATEST`), like sand and dirt.
+6. LAN games list: publish the next free port (`"25568:25565"`) on the new
+   service and add a `25568 newname.lan - ...` line to `LAN_ADS` in `lan-ad`.
+   A click in that list joins by bare IP and port, with no hostname, so
+   mc-router can't route it: each listed server needs its own port.
 
 Backups and the status page pick up the new server automatically. Folders
 under `/srv/mc` with a dot in the name (like `copper.broken`) are ignored by both.

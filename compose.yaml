@@ -19,6 +19,8 @@ services:
     environment:
       MAPPING: |
         copper.lan=copper:25565
+        sand.lan=sand:25565
+        dirt.lan=dirt:25565
       # Bare IP or any unknown name lands here.
       DEFAULT: copper:25565
 
@@ -53,10 +55,100 @@ services:
       - ${MC_DATA:-/srv/mc}/copper:/data
       - ./packs:/packs:ro
 
-  # Lists copper under "Scanning for games on your local network" in every
-  # Multiplayer screen in the house. Needs the host's network: announcements
-  # from inside Docker never reach the LAN. Clicking it joins the box by IP,
-  # which mc-router sends to its DEFAULT server, so advertise only that one.
+  # sand.lan: vanilla, newest snapshot, creative. Everyone in SAND_OPS is an
+  # operator here (gamemode, time, weather, /fill), so it's the place to try
+  # out whatever Mojang shipped this week. bin/mc-update restarts it onto each
+  # new snapshot once nobody is playing. Snapshots only upgrade, never back.
+  sand:
+    image: itzg/minecraft-server:latest
+    container_name: sand
+    restart: unless-stopped
+    labels:
+      mc-lan.update: snapshot
+    stop_grace_period: 2m
+    # Its own port too, so the LAN games list can join it by bare IP.
+    # sand.lan still goes through mc-router on 25565.
+    ports:
+      - "25566:25565"
+    environment:
+      EULA: "TRUE"
+      TYPE: VANILLA
+      VERSION: SNAPSHOT
+      # Grows to 6G when busy, settles back to about 2G when quiet: a check
+      # every 5 idle minutes hands unused memory back to the box. The server
+      # stays loaded (vanilla pauses the world when empty), so joining is
+      # instant either way.
+      INIT_MEMORY: 2G
+      MAX_MEMORY: 6G
+      JVM_XX_OPTS: "-XX:G1PeriodicGCInterval=300000"
+      MOTD: "sand.lan - newest snapshot, creative"
+      MODE: creative
+      # Normal, so this week's new mobs actually spawn. Creative players
+      # aren't attacked, and ops can change it with /difficulty.
+      DIFFICULTY: normal
+      VIEW_DISTANCE: "10"
+      SIMULATION_DISTANCE: "6"
+      ENABLE_WHITELIST: ${ENABLE_WHITELIST:-true}
+      WHITELIST: ${WHITELIST:-}
+      OPS: ${SAND_OPS:-}
+      ENABLE_RCON: "true"
+      RCON_PASSWORD: ${RCON_PASSWORD:?set RCON_PASSWORD in .env}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ${MC_DATA:-/srv/mc}/sand:/data
+
+  # dirt.lan: vanilla, newest release, survival. No operator rights for
+  # players. Everyone's first join gives them the bonus chest's contents
+  # (datapacks/starter-chest). bin/mc-update restarts it onto each new release
+  # once nobody is playing.
+  dirt:
+    image: itzg/minecraft-server:latest
+    container_name: dirt
+    restart: unless-stopped
+    labels:
+      mc-lan.update: release
+    stop_grace_period: 2m
+    # Its own port too, so the LAN games list can join it by bare IP.
+    # dirt.lan still goes through mc-router on 25565.
+    ports:
+      - "25567:25565"
+    environment:
+      EULA: "TRUE"
+      TYPE: VANILLA
+      VERSION: LATEST
+      # Grows to 6G when busy, settles back to about 2G when quiet: a check
+      # every 5 idle minutes hands unused memory back to the box. The server
+      # stays loaded (vanilla pauses the world when empty), so joining is
+      # instant either way.
+      INIT_MEMORY: 2G
+      MAX_MEMORY: 6G
+      JVM_XX_OPTS: "-XX:G1PeriodicGCInterval=300000"
+      MOTD: "dirt.lan - survival"
+      MODE: survival
+      FORCE_GAMEMODE: "true"
+      DIFFICULTY: easy
+      # Vanilla keeps non-ops from building near spawn once anyone is op.
+      # Here the kids aren't ops, so turn it off.
+      SPAWN_PROTECTION: "0"
+      VIEW_DISTANCE: "10"
+      SIMULATION_DISTANCE: "6"
+      DATAPACKS: /datapacks/starter-chest
+      ENABLE_WHITELIST: ${ENABLE_WHITELIST:-true}
+      WHITELIST: ${WHITELIST:-}
+      OPS: ${OPS:-}
+      ENABLE_RCON: "true"
+      RCON_PASSWORD: ${RCON_PASSWORD:?set RCON_PASSWORD in .env}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ${MC_DATA:-/srv/mc}/dirt:/data
+      - ./datapacks:/datapacks:ro
+
+  # Lists every server under "Scanning for games on your local network" in
+  # every Multiplayer screen in the house. Needs the host's network:
+  # announcements from inside Docker never reach the LAN. Clicking an entry
+  # joins the box by bare IP and the advertised port, so each server needs a
+  # port of its own: copper is 25565 (mc-router's default), sand and dirt
+  # publish 25566 and 25567.
   lan-ad:
     image: python:3.13-alpine
     container_name: lan-ad
@@ -65,8 +157,10 @@ services:
     init: true
     command: ["python3", "/mc-lan-ad"]
     environment:
-      LAN_MOTD: "copper.lan - Create & furniture"
-      LAN_PORT: "25565"
+      LAN_ADS: |
+        25565 copper.lan - Create & furniture
+        25566 sand.lan - newest snapshot, creative
+        25567 dirt.lan - survival
     volumes:
       - ./bin/mc-lan-ad:/mc-lan-ad:ro
 

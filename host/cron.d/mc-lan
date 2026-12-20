@@ -13,5 +13,9 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # http://mc.lan/map/ world maps.
 2-59/5 * * * * root /opt/mc-lan/bin/mc-map 2>&1 | logger -t mc-lan
 
+# Every 10 minutes: move sand and dirt to Mojang's newest snapshot and
+# release, once nobody is playing on them.
+4-59/10 * * * * root /opt/mc-lan/bin/mc-update 2>&1 | logger -t mc-lan
+
 # Nightly: back up worlds to the USB drive (before the 04:00 update reboot).
 17 3 * * * root /opt/mc-lan/bin/mc-backup 2>&1 | logger -t mc-lan
