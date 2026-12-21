@@ -74,6 +74,10 @@ Short record of what was chosen and why. Simplicity and reliability win ties.
   in years, so it survives automatic upgrades.
 - **No spawn protection on dirt.** It only applies to non-operators, which is
   every kid there.
+- **Idle players are kicked after 30 minutes, on every server.** Vanilla's
+  `player-idle-timeout`, no plugin. A client left running overnight would
+  otherwise keep its area loaded and ticking, and on sand and dirt it would
+  hold back `bin/mc-update`, which waits for an empty server.
 
 ## Backups
 

@@ -45,6 +45,9 @@ services:
       DIFFICULTY: peaceful
       VIEW_DISTANCE: "10"
       SIMULATION_DISTANCE: "6"
+      # Kick players after 30 minutes with no input, so a forgotten client
+      # doesn't keep chunks loaded all night.
+      PLAYER_IDLE_TIMEOUT: "30"
       ENABLE_WHITELIST: ${ENABLE_WHITELIST:-true}
       WHITELIST: ${WHITELIST:-}
       OPS: ${OPS:-}
@@ -88,6 +91,7 @@ services:
       DIFFICULTY: normal
       VIEW_DISTANCE: "10"
       SIMULATION_DISTANCE: "6"
+      PLAYER_IDLE_TIMEOUT: "30"
       ENABLE_WHITELIST: ${ENABLE_WHITELIST:-true}
       WHITELIST: ${WHITELIST:-}
       OPS: ${SAND_OPS:-}
@@ -132,6 +136,7 @@ services:
       SPAWN_PROTECTION: "0"
       VIEW_DISTANCE: "10"
       SIMULATION_DISTANCE: "6"
+      PLAYER_IDLE_TIMEOUT: "30"
       DATAPACKS: /datapacks/starter-chest
       ENABLE_WHITELIST: ${ENABLE_WHITELIST:-true}
       WHITELIST: ${WHITELIST:-}
