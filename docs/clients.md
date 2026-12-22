@@ -54,8 +54,8 @@ once, then bookmark it. In Firefox you can make plain `mc.lan` work: in
 to `true`.
 
 The world map is at http://mc.lan/map/copper/: click the map picture on the
-status page. Put up a sign starting with `[map]` and it shows on the map within 5
-minutes.
+status page. It opens top-down; the view buttons switch to 3D. Put up a sign
+starting with `[map]` and it shows on the map within 4 hours.
 
 ## If it won't connect
 

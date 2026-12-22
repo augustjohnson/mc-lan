@@ -105,23 +105,37 @@ Short record of what was chosen and why. Simplicity and reliability win ties.
   Browsers never ask a skin service like Crafatar about anyone. Players with
   no skin, offline-mode accounts, and anyone whose lookup failed get a face
   made up from their name.
-- **The map preview is the map's own tiles**, picked from MinedMap's
-  `info.json` at a zoom level that fits the card. Nothing new is rendered.
+- **The map preview is the map's own tiles**: BlueMap's low-detail tiles at
+  a zoom level that fits the card, cropped to their color half. Nothing new
+  is rendered.
 
 ## Maps
 
-- **MinedMap, run from cron, outside the server.** A 2.5 MB renderer that
-  reads the world's region files and writes static tiles plus a viewer that
-  Caddy serves. After the first render it redraws only changed regions, in
-  seconds, using under 100 MB of memory. BlueMap's 3D map is far heavier;
-  server-side maps (squaremap, BlueMap as a mod) would mean a new pack for
-  everyone and another mod that can take the server down.
-- **Vanilla blocks only, accepted.** MinedMap doesn't know modded blocks, so
-  Create machines and furniture are missing from the map. Builds still show.
+- **BlueMap's CLI, run from cron, outside the server.** It reads the world's
+  region files and writes static tiles plus a viewer that Caddy serves. It
+  replaced MinedMap in December 2026: sand and dirt moved to Minecraft 26.4,
+  MinedMap's newest release stopped at 26.3 and drew blank maps, and BlueMap
+  already supported 26.4. BlueMap is heavier (Java, more CPU and disk for the
+  first render), so it runs in a capped container, only when a world has
+  changed, and only every 4 hours, so it doesn't compete with two busy
+  servers. Server-side maps (squaremap, Dynmap, BlueMap as a mod) would mean
+  Paper or Fabric on sand and dirt, and another mod that can take a server
+  down.
+- **Opens top-down, 3D a click away.** Same first look as before; the 3D view
+  is the bonus.
+- **One viewer per server**, at the same `/map/<server>/` addresses as
+  before, so links and bookmarks keep working.
+- **Textures from Mojang, per world version.** BlueMap needs the Minecraft
+  client's textures and downloads them itself (`accept-download`). The
+  servers already accept Mojang's EULA. Copper's mod jars are read too, so
+  Create machines and furniture show on its map.
 - **No live player dots.** Those need a server mod.
 - **The pinned release is downloaded by `bin/mc-map` and checked by SHA-256.**
   It isn't in the Ubuntu archive, and a hash in the repo means the box runs
-  exactly what was reviewed.
+  exactly what was reviewed. BlueMap's usage reports (`metrics`) are off.
+- **Java comes from the `eclipse-temurin` image**, not the host, which keeps
+  the host to Ubuntu packages (Ubuntu's archive may not have the Java 25
+  BlueMap needs).
 - **Signs starting with `[map]` become markers**, so kids can label builds.
 
 ## Deferred

@@ -165,39 +165,85 @@ def last_backup(name):
 
 
 # How much of the world the preview shows, in blocks, and how many map
-# tiles (512 pixels each) wide it may be. The viewer picks the zoom level.
-PREVIEW_MIN, PREVIEW_MAX, PREVIEW_TILES = 1024, 4096, 2
+# tiles wide it may be. The viewer picks the zoom level.
+PREVIEW_MIN, PREVIEW_MAX, PREVIEW_TILES = 1024, 4096, 3
+TILE_RE = re.compile(r"x(-?\d+)z(-?\d+)$")
+REGION_RE = re.compile(r"r\.(-?\d+)\.(-?\d+)\.mca$")
 
 
-def map_preview(name):
-    """A map preview, or None if there's no map yet or its info.json isn't
-    what we expect (a MinedMap upgrade must never stop the page updating)."""
+def map_preview(name, world):
+    """A map preview, or None if there's no map yet or BlueMap's files aren't
+    what we expect (a BlueMap upgrade must never stop the page updating)."""
     try:
-        return _map_preview(name)
+        return _map_preview(name, world)
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
         return None
 
 
-def _map_preview(name):
-    """Tiles for a 2:1 picture of the world, from bin/mc-map's MinedMap output.
+def map_tiles(root):
+    """{(x, z)} of the PNG tiles under one zoom level. BlueMap stores tile
+    (12, -34) as x1/2/z-3/4.png."""
+    tiles = set()
+    for folder, _, files in os.walk(root):
+        rel = os.path.relpath(folder, root).replace(os.sep, "")
+        for f in files:
+            m = f.endswith(".png") and TILE_RE.match((rel + f[:-4]).lstrip("."))
+            if m:
+                tiles.add((int(m.group(1)), int(m.group(2))))
+    return tiles
 
-    MinedMap writes data/info.json (which tiles exist at each zoom level) and
-    data/map/<level>/r.<x>.<z>.png. A tile at level N is 512 pixels covering
-    512 << N blocks. The picture shows the whole explored area if it fits,
-    otherwise the part around spawn.
+
+def explored(world):
+    """(x0, x1, z0, z1) in blocks of the overworld's region files, each 512
+    blocks a side (in dimensions/minecraft/overworld/region since 26.1), or
+    None if there are none."""
+    for rel in (("dimensions", "minecraft", "overworld", "region"), ("region",)):
+        try:
+            names = os.listdir(os.path.join(world, *rel))
+        except OSError:
+            continue
+        regions = [(int(m.group(1)), int(m.group(2))) for m in map(REGION_RE.match, names) if m]
+        if regions:
+            xs, zs = [x for x, _ in regions], [z for _, z in regions]
+            return min(xs) * 512, (max(xs) + 1) * 512, min(zs) * 512, (max(zs) + 1) * 512
+    return None
+
+
+def vec(v):
+    """An (x, z) pair from settings.json, which writes [x, z]."""
+    if isinstance(v, dict):
+        return v["x"], v.get("z", v.get("y"))
+    return v[0], v[1]
+
+
+def _map_preview(name, world):
+    """Tiles for a 2:1 picture of the world, from bin/mc-map's BlueMap output.
+
+    BlueMap writes maps/<name>/settings.json (tile sizes, start position) and
+    low-detail tiles at maps/<name>/tiles/<level>/. A tile at level N covers
+    tileSize * lodFactor**(N-1) blocks a side. Its PNG is tileSize+1 pixels
+    wide and twice as tall: colors on top, heights below, so the card shows
+    only the top half. The picture shows the whole explored area if it fits,
+    otherwise the part around spawn. The explored area comes from the world's
+    region files: tiles alone overstate it, since BlueMap also writes each
+    tile's seam pixels into the tiles west and north of it.
     """
-    data = os.path.join(OUT, "map", name, "data")
-    with open(os.path.join(data, "info.json"), encoding="utf-8") as f:
-        info = json.load(f)
-    mipmaps = info["mipmaps"]
-    b = mipmaps[0]["bounds"]
-    x0, x1 = b["minX"] * 512, (b["maxX"] + 1) * 512
-    z0, z1 = b["minZ"] * 512, (b["maxZ"] + 1) * 512
-    if x1 <= x0 or z1 <= z0:
+    data = os.path.join(OUT, "map", name, "maps", name)
+    with open(os.path.join(data, "settings.json"), encoding="utf-8") as f:
+        settings = json.load(f)
+    low = settings["lowres"]
+    tile = int(vec(low["tileSize"])[0])
+    factor, levels = int(low["lodFactor"]), int(low["lodCount"])
+    first = map_tiles(os.path.join(data, "tiles", "1"))
+    if not first or tile <= 0:
         return None
-    ext = info.get("tile_extension") or "png"
-    spawn = info.get("spawn") or {}
-    sx, sz = spawn.get("x", 0), spawn.get("z", 0)
+    bounds = explored(world)
+    if bounds:
+        x0, x1, z0, z1 = bounds
+    else:
+        x0, x1 = min(x for x, _ in first) * tile, (max(x for x, _ in first) + 1) * tile
+        z0, z1 = min(z for _, z in first) * tile, (max(z for _, z in first) + 1) * tile
+    sx, sz = vec(settings.get("startPos") or [0, 0])
 
     width = min(max(x1 - x0, 2 * (z1 - z0), PREVIEW_MIN), PREVIEW_MAX)
     height = width / 2
@@ -210,18 +256,21 @@ def _map_preview(name):
     cx, cz = center(x0, x1, width, sx), center(z0, z1, height, sz)
     left, top = cx - width / 2, cz - height / 2
 
-    level = 0
-    while level < len(mipmaps) - 1 and width / (512 << level) > PREVIEW_TILES:
+    level = 1
+    while level < levels and width / (tile * factor ** (level - 1)) > PREVIEW_TILES:
         level += 1
-    size = 512 << level
-    regions = mipmaps[level].get("regions") or {}
+    have = first if level == 1 else map_tiles(os.path.join(data, "tiles", str(level)))
+    while not have:  # that level isn't drawn yet (first render)
+        level -= 1
+        have = first if level == 1 else map_tiles(os.path.join(data, "tiles", str(level)))
+    size = tile * factor ** (level - 1)
     tiles = []
     for tz in range(math.floor(top / size), math.ceil((top + height) / size)):
-        have = set(regions.get(str(tz)) or [])
         for tx in range(math.floor(left / size), math.ceil((left + width) / size)):
-            if tx in have:
+            if (tx, tz) in have:
+                path = "".join(f"{c}/" if c.isdigit() else c for c in f"x{tx}z{tz}")[:-1]
                 tiles.append({
-                    "src": f"map/{name}/data/map/{level}/r.{tx}.{tz}.{ext}",
+                    "src": f"map/{name}/maps/{name}/tiles/{level}/{path}.png",
                     "left": (tx * size - left) / width * 100,
                     "top": (tz * size - top) / height * 100,
                     "w": size / width * 100,
@@ -230,7 +279,8 @@ def _map_preview(name):
     spawn_at = None
     if left <= sx <= left + width and top <= sz <= top + height:
         spawn_at = ((sx - left) / width * 100, (sz - top) / height * 100)
-    return {"tiles": tiles, "x": round(cx), "z": round(cz), "zoom": -level, "spawn": spawn_at}
+    return {"tiles": tiles, "x": round(cx), "z": round(cz), "distance": round(height),
+            "edge": (tile + 1) / tile * 100, "spawn": spawn_at}
 
 
 def ago(seconds):
@@ -296,7 +346,7 @@ def gather(name):
         "size": dir_size(os.path.join(server_dir, world)),
         "backup_ago": None if backup is None else time.time() - backup,
         "stats": player_stats(server_dir, world),
-        "map": map_preview(name),
+        "map": map_preview(name, os.path.join(server_dir, world)),
     }
 
 
@@ -688,19 +738,22 @@ def render_map(s):
     if not m:
         return (f'<div class="mapprev empty" style="background-image:{texture(s["name"])}">'
                 '<span class="maplabel">Map appears after the first render</span></div>')
+    # Each tile clips its PNG to the color half (see _map_preview).
     tiles = "".join(
-        f'<img src="{e(t["src"])}" alt="" loading="lazy" style="left:{t["left"]:.3f}%;'
-        f'top:{t["top"]:.3f}%;width:{t["w"]:.3f}%;height:{t["h"]:.3f}%">'
+        f'<span class="tile" style="left:{t["left"]:.3f}%;top:{t["top"]:.3f}%;'
+        f'width:{t["w"]:.3f}%;height:{t["h"]:.3f}%"><img src="{e(t["src"])}" alt="" '
+        f'loading="lazy" style="width:{m["edge"]:.3f}%;height:{2 * m["edge"]:.3f}%"></span>'
         for t in m["tiles"]
     )
     pin = ""
     if m["spawn"]:
         pin = (f'<span class="spawn" style="left:{m["spawn"][0]:.2f}%;top:{m["spawn"][1]:.2f}%" '
                'title="Spawn"></span>')
-    zoom = f'&zoom={m["zoom"]}' if m["zoom"] else ""
-    href = f'map/{s["name"]}/#x={m["x"]}&z={m["z"]}{zoom}'
+    # BlueMap's address: map:x:y:z:distance:rotation:angle:tilt:ortho:view
+    href = f'map/{s["name"]}/#{s["name"]}:{m["x"]}:64:{m["z"]}:{m["distance"]}:0:0:0:1:flat'
     return (f'<a class="mapprev" href="{e(href)}" aria-label="Open the {e(s["name"])} map">'
-            f'{tiles}{pin}<span class="maplabel">Explore the map &rarr;</span></a>')
+            f'<span class="tiles">{tiles}{pin}</span>'
+            '<span class="maplabel">Explore the map &rarr;</span></a>')
 
 
 def render_server(s, packs):
@@ -941,8 +994,10 @@ h2.section { margin:40px 0 14px; font-size:26px; text-shadow:2px 2px 0 var(--sha
 .mapprev { position:relative; display:block; aspect-ratio:2 / 1; background:#1f1f1f;
   border:3px solid var(--ink); overflow:hidden; margin-bottom:12px; text-decoration:none;
   background-size:32px 32px; image-rendering:pixelated; }
-.mapprev img { position:absolute; image-rendering:pixelated; transition:transform .3s; }
-a.mapprev:hover img { transform:scale(1.04); }
+.mapprev .tiles { position:absolute; inset:0; transition:transform .3s; }
+a.mapprev:hover .tiles { transform:scale(1.04); }
+.mapprev .tile { position:absolute; overflow:hidden; }
+.mapprev .tile img { position:absolute; left:0; top:0; max-width:none; image-rendering:pixelated; }
 .mapprev .maplabel { position:absolute; right:8px; bottom:8px; background:rgba(0,0,0,.7); color:#fff;
   padding:3px 8px; font-size:13px; font-weight:600; }
 .mapprev.empty .maplabel { left:8px; right:8px; text-align:center; }

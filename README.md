@@ -9,8 +9,8 @@ no babysitting.
 - **http://mc.lan**: status page with who's playing, a map preview of each
   world, everyone's stats (hours, favorite server, a title from how they
   play), copyable server addresses, and "Open in Prism" links for modpacks.
-- **http://mc.lan/map/copper/** (and `/sand/`, `/dirt/`): top-down maps of
-  the worlds to explore, redrawn every 5 minutes.
+- **http://mc.lan/map/copper/** (and `/sand/`, `/dirt/`): maps of the
+  worlds to explore, top-down or in 3D, updated every 4 hours.
 
 ## How it works
 
@@ -39,7 +39,7 @@ compose.yaml          the servers
 bin/mc-reconcile      hourly: pull, sync host files, compose up
 bin/mc-backup         nightly: daily and monthly world backups
 bin/mc-status         every 5 min: writes the http://mc.lan status page
-bin/mc-map            every 5 min: redraws the world maps (MinedMap)
+bin/mc-map            every 4 hours: redraws the world maps (BlueMap)
 bin/mc-update         every 10 min: moves sand and dirt to Mojang's newest version
 bin/mc-pack           by hand, anywhere: builds a versioned .mrpack from a mod list
 bin/mc-lan-ad         always on: lists every server in Minecraft's LAN games list
@@ -79,6 +79,6 @@ the router's own config.
 
 ## Roadmap
 
-- Live player positions on the map (squaremap), if the kids ask for them.
+- Live player positions on the map, if the kids ask for them.
 
 See [docs/decisions.md](docs/decisions.md) for the reasoning behind each choice.
