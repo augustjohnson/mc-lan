@@ -98,8 +98,13 @@ Short record of what was chosen and why. Simplicity and reliability win ties.
   importing. Prism has no link that launches an instance or joins a server
   (only the `--launch`/`--server` command-line flags), and Minecraft Java has
   no join link at all, so server addresses get a copy button instead.
-- **Player faces are made up from each name**, not real skins: showing skins
-  would mean the page asking an internet service about every player.
+- **Player faces come from their real skins, fetched by the box.**
+  `mc-status` asks Mojang's session server for each player's skin (where
+  every game client already gets it) at most once a day, cuts out the face
+  and draws it into the page, caching it in `/var/lib/mc-lan/faces.json`.
+  Browsers never ask a skin service like Crafatar about anyone. Players with
+  no skin, offline-mode accounts, and anyone whose lookup failed get a face
+  made up from their name.
 - **The map preview is the map's own tiles**: BlueMap's low-detail tiles at
   a zoom level that fits the card, cropped to their color half. Nothing new
   is rendered.
