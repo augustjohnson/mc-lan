@@ -1,107 +1,153 @@
 #!/usr/bin/env python3
-"""Render each server's world as a 2D web map at http://mc.lan/map/<server>/.
+"""Render each server's world as a web map at http://mc.lan/map/<server>/.
 
-Runs every 5 minutes from /etc/cron.d/mc-lan. Standard library only.
+Runs every 4 hours from /etc/cron.d/mc-lan. Standard library and Docker only.
 
-Uses MinedMap (https://github.com/neocturne/MinedMap), a small renderer that
-reads the world's region files and writes map tiles plus a browser viewer. It
-never touches the running server: no mod, no RCON. After the first full render
-it only redraws regions that changed, which usually takes a second or two.
+Uses the BlueMap CLI (https://bluemap.bluecolored.de), which reads the world's
+region files and writes map tiles plus a browser viewer. It runs in a
+throwaway Java container with the server folder mounted read-only, so it never
+touches the running server: no mod, no RCON. The viewer opens top-down (flat
+view); the 3D views are a click away. After the first full render BlueMap
+redraws only chunks that changed, and a world with no new saves since the last
+run isn't opened at all.
 
-MinedMap knows vanilla blocks only. Modded blocks (Create, furniture) are left
-off the map, so you see what's under them.
+Each server gets its own BlueMap config (STATE/servers/<server>/config) and
+its own viewer (OUT/map/<server>/). Block textures come from the Minecraft
+client of the world's own version, which BlueMap downloads from Mojang once
+per version (accept-download below; the servers already accept Mojang's EULA).
+Jars in the server's mods/ folder are read too, so copper's map shows Create
+machines and furniture.
 
 Signs whose text starts with [map] become markers: click one to read it.
 
-The pinned release is downloaded once into TOOLS and checked against the
-SHA-256 below. To upgrade, change VERSION and both hashes (they are on the
-GitHub release page); the next run installs it and redraws every map.
+The pinned release is downloaded once into STATE and checked against the
+SHA-256 below. To upgrade, change VERSION and the hash (the GitHub release page
+lists it); the next run installs it and refreshes each viewer.
 
 Folders with a dot in the name (like copper.broken during a restore) are ignored.
 """
 import fcntl
+import glob
+import gzip
 import hashlib
-import io
+import html
+import json
 import os
-import platform
+import re
 import shutil
+import struct
 import subprocess
 import sys
 import urllib.request
-import zipfile
+import zlib
 
 DATA = os.environ.get("MC_DATA", "/srv/mc")
 OUT = os.environ.get("MC_SITE", "/var/lib/mc-lan/site")
-TOOLS = os.environ.get("MC_TOOLS", "/var/lib/mc-lan/minedmap")
+STATE = os.environ.get("MC_MAP_STATE", "/var/lib/mc-lan/bluemap")
 
-VERSION = "2.9.0"
-RELEASE = f"https://github.com/neocturne/MinedMap/releases/download/v{VERSION}"
-BINARY_ZIP = (f"MinedMap-{VERSION}-x86_64-unknown-linux-gnu.zip",
-              "db2f9978c4c1f1bcf74cbc6b4e37b01f70e9eec4fa261194d0bbc7dcfcfc2e98")
-VIEWER_ZIP = (f"MinedMap-{VERSION}-viewer.zip",
-              "fd6159406bf7968daf7650fced7a0e3358f125e1d6fd3147981e504014bb59da")
+VERSION = "5.31"
+JAR = (f"https://github.com/BlueMap-Minecraft/BlueMap/releases/download/v{VERSION}/bluemap-{VERSION}-cli.jar",
+       "e9aae0fbd58ab739e1e4e1f3f80fd26034d49ea5e807eddf5626cbe14651fa67")
+# BlueMap 5.31 needs Java 25.
+IMAGE = "eclipse-temurin:25-jre"
 
-# Leave the CPU to the Minecraft server: low priority, two threads.
+# Leave the CPU to the Minecraft servers: two cores at most, and the smallest
+# share of the machine when the servers are busy.
 JOBS = os.environ.get("MC_MAP_JOBS", "2")
-SIGNS = [
-    "--sign-filter", r"(?i)^\s*\[map\]",
-    "--sign-transform", r"s/(?i)^\s*\[map\]\s*//",
-]
+MEMORY = os.environ.get("MC_MAP_MEMORY", "3g")
+
+SIGN_RE = re.compile(r"^\s*\[map\]\s*", re.I)
+# In a sign's block-entity id and in its block name (oak_sign, ...).
+SIGN_BYTES = re.compile(rb"sign", re.I)
+MAP_BYTES = re.compile(rb"\[map\]", re.I)
+
+# MinedMap drew the maps before BlueMap. Its files are cleared on the first run.
+OLD_TOOLS = os.path.join(os.path.dirname(STATE), "minedmap")
 
 
 def log(msg):
     print(f"mc-map: {msg}", flush=True)
 
 
-def fetch(filename, sha256):
-    with urllib.request.urlopen(f"{RELEASE}/{filename}", timeout=60) as r:
+def install():
+    """Return the BlueMap CLI jar for VERSION, downloading it the first time."""
+    jar = os.path.join(STATE, f"bluemap-{VERSION}-cli.jar")
+    if os.path.isfile(jar):
+        return jar
+    url, sha256 = JAR
+    log(f"installing BlueMap {VERSION}")
+    with urllib.request.urlopen(url, timeout=60) as r:
         body = r.read()
     digest = hashlib.sha256(body).hexdigest()
     if digest != sha256:
-        raise RuntimeError(f"{filename}: SHA-256 {digest}, expected {sha256}")
-    return zipfile.ZipFile(io.BytesIO(body))
+        raise RuntimeError(f"{os.path.basename(url)}: SHA-256 {digest}, expected {sha256}")
+    with open(jar + ".tmp", "wb") as f:
+        f.write(body)
+    os.replace(jar + ".tmp", jar)
+    for old in glob.glob(os.path.join(STATE, "bluemap-*-cli.jar")):
+        if old != jar:
+            os.remove(old)
+    return jar
 
 
-def install():
-    """Return (binary, viewer dir) for VERSION, downloading it the first time."""
-    home = os.path.join(TOOLS, VERSION)
-    binary = os.path.join(home, "minedmap")
-    viewer = os.path.join(home, "viewer")
-    if os.path.isfile(binary) and os.path.isfile(os.path.join(viewer, "index.html")):
-        return binary, viewer
-
-    if platform.machine() != "x86_64":
-        raise RuntimeError(f"no MinedMap build for {platform.machine()} is pinned")
-    log(f"installing MinedMap {VERSION}")
-    tmp = home + ".tmp"
-    shutil.rmtree(tmp, ignore_errors=True)
-    os.makedirs(os.path.join(tmp, "viewer"))
-
-    with fetch(*BINARY_ZIP) as z:
-        entry = next(n for n in z.namelist() if os.path.basename(n) == "minedmap")
-        with z.open(entry) as src, open(os.path.join(tmp, "minedmap"), "wb") as dst:
-            shutil.copyfileobj(src, dst)
-    os.chmod(os.path.join(tmp, "minedmap"), 0o755)
-
-    # The viewer is a folder (index.html, js, css) somewhere inside the zip.
-    with fetch(*VIEWER_ZIP) as z:
-        index = next(n for n in z.namelist() if os.path.basename(n) == "index.html")
-        root = os.path.dirname(index)
-        for name in z.namelist():
-            rel = os.path.relpath(name, root) if root else name
-            if name.endswith("/") or rel.startswith(".."):
-                continue
-            target = os.path.join(tmp, "viewer", rel)
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            with z.open(name) as src, open(target, "wb") as dst:
-                shutil.copyfileobj(src, dst)
-
-    shutil.rmtree(home, ignore_errors=True)
-    os.replace(tmp, home)
-    return binary, viewer
+# A small NBT reader: enough for level.dat and the signs in region files.
+_NUMBERS = {1: ">b", 2: ">h", 3: ">i", 4: ">q", 5: ">f", 6: ">d"}
 
 
-def world_dir(server_dir):
+def _mutf8(b):
+    """Java's modified UTF-8: emoji come as two 3-byte surrogates."""
+    try:
+        return b.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    try:
+        return (b.replace(b"\xc0\x80", b"\x00").decode("utf-8", "surrogatepass")
+                .encode("utf-16", "surrogatepass").decode("utf-16"))
+    except UnicodeError:
+        return b.decode("utf-8", "replace")
+
+
+def _payload(buf, i, tag):
+    if tag in _NUMBERS:
+        fmt = _NUMBERS[tag]
+        return struct.unpack_from(fmt, buf, i)[0], i + struct.calcsize(fmt)
+    if tag == 8:
+        n = struct.unpack_from(">H", buf, i)[0]
+        return _mutf8(buf[i + 2:i + 2 + n]), i + 2 + n
+    if tag == 9:
+        item, n = struct.unpack_from(">bi", buf, i)
+        i += 5
+        out = []
+        for _ in range(max(n, 0)):
+            value, i = _payload(buf, i, item)
+            out.append(value)
+        return out, i
+    if tag == 10:
+        out = {}
+        while True:
+            t = buf[i]
+            if t == 0:
+                return out, i + 1
+            n = struct.unpack_from(">H", buf, i + 1)[0]
+            name = _mutf8(buf[i + 3:i + 3 + n])
+            out[name], i = _payload(buf, i + 3 + n, t)
+    if tag in (7, 11, 12):
+        n = max(struct.unpack_from(">i", buf, i)[0], 0)
+        start, end = i + 4, i + 4 + n * {7: 1, 11: 4, 12: 8}[tag]
+        if tag == 11:
+            return list(struct.unpack_from(f">{n}i", buf, start)), end
+        return None, end  # block and height data, not needed here
+    raise ValueError(f"unknown NBT tag {tag}")
+
+
+def read_nbt(raw):
+    if raw[0] != 10:
+        raise ValueError("NBT root isn't a compound")
+    n = struct.unpack_from(">H", raw, 1)[0]
+    return _payload(raw, 3 + n, 10)[0]
+
+
+def level_name(server_dir):
     level = "world"
     try:
         with open(os.path.join(server_dir, "server.properties"), encoding="utf-8") as f:
@@ -110,65 +156,368 @@ def world_dir(server_dir):
                     level = line.split("=", 1)[1].strip() or level
     except OSError:
         pass
-    return os.path.join(server_dir, level)
+    return level
 
 
-def publish_viewer(viewer, dest):
-    """Copy the viewer next to the map data. A new MinedMap version starts the
-    map over, since the tile data may not carry across versions."""
-    stamp = os.path.join(dest, ".minedmap-version")
+def level_info(world):
+    """(Minecraft version, spawn x, spawn z) from level.dat. Missing parts are None."""
+    for name in ("level.dat", "level.dat_old"):
+        try:
+            with gzip.open(os.path.join(world, name)) as f:
+                data = read_nbt(f.read()).get("Data")
+            if isinstance(data, dict):
+                break
+        except (OSError, EOFError, zlib.error, ValueError, IndexError, struct.error, RecursionError):
+            pass
+    else:
+        return None, None, None
+    version = data.get("Version")
+    version = version.get("Name") if isinstance(version, dict) else None
+    spawn = data.get("spawn")  # 1.21.9 and newer
+    if isinstance(spawn, dict) and isinstance(spawn.get("pos"), list) and len(spawn["pos"]) == 3:
+        if spawn.get("dimension", "minecraft:overworld") != "minecraft:overworld":
+            return version, 0, 0
+        return version, spawn["pos"][0], spawn["pos"][2]
+    if isinstance(data.get("SpawnX"), int) and isinstance(data.get("SpawnZ"), int):
+        return version, data["SpawnX"], data["SpawnZ"]
+    return version, None, None
+
+
+def listing(path, suffixes):
+    """[name, size, mtime] of each file, so a change in any of them shows."""
     try:
-        with open(stamp, encoding="utf-8") as f:
-            current = f.read().strip()
+        entries = list(os.scandir(path))
     except OSError:
-        current = None
-    if current == VERSION:
-        return
-    if current is not None:
-        log(f"{dest}: MinedMap {current} -> {VERSION}, redrawing from scratch")
-    shutil.rmtree(dest, ignore_errors=True)
-    shutil.copytree(viewer, dest)
-    with open(stamp, "w", encoding="utf-8") as f:
-        f.write(VERSION + "\n")
+        return []
+    out = []
+    for e in entries:
+        if e.name.endswith(suffixes) and e.is_file():
+            st = e.stat()
+            out.append([e.name, st.st_size, st.st_mtime_ns])
+    return sorted(out)
 
 
-def render(binary, viewer, name):
-    world = world_dir(os.path.join(DATA, name))
-    if not os.path.isfile(os.path.join(world, "level.dat")):
-        return True  # no world yet (first start); nothing to draw
-    dest = os.path.join(OUT, "map", name)
-    publish_viewer(viewer, dest)
-    cmd = ["nice", "-n", "19", binary, "--jobs", JOBS, *SIGNS, world, os.path.join(dest, "data")]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+def region_dir(world):
+    """The overworld's region files: dimensions/minecraft/overworld/region since 26.1."""
+    newer = os.path.join(world, "dimensions", "minecraft", "overworld", "region")
+    if listing(newer, (".mca",)):
+        return newer
+    return os.path.join(world, "region")
+
+
+def _flatten(v):
+    if isinstance(v, str):
+        return v
+    if isinstance(v, list):
+        return "".join(_flatten(x) for x in v)
+    if isinstance(v, dict):
+        return _flatten(v.get("text", v.get("", ""))) + _flatten(v.get("extra", []))
+    return ""
+
+
+def line_text(value):
+    """One sign line as plain text. Lines are JSON strings before 1.21.5 and
+    text components (a string, a compound or a list) after."""
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return value
+        if not isinstance(parsed, (str, list, dict)):
+            return value
+        value = parsed
+    return _flatten(value)
+
+
+def sign_lines(entity):
+    """The lines after [map] on either side of a sign, or None if it has no [map]."""
+    if isinstance(entity.get("front_text"), dict):  # 1.20 and newer: two sides
+        sides = [entity["front_text"], entity.get("back_text")]
+        sides = [s.get("messages") for s in sides if isinstance(s, dict)]
+    else:
+        sides = [[entity.get(f"Text{n}", "") for n in range(1, 5)]]
+    for messages in sides:
+        if not isinstance(messages, list):
+            continue
+        text = "\n".join(line_text(m) for m in messages)
+        m = SIGN_RE.match(text)
+        if m:
+            return [line.strip() for line in text[m.end():].split("\n") if line.strip()]
+    return None
+
+
+def region_signs(path):
+    """([x, y, z, lines] for each [map] sign in one region file, the number of
+    chunks that couldn't be checked for them)."""
+    m = re.match(r"r\.(-?\d+)\.(-?\d+)\.mca$", os.path.basename(path))
+    if not m:
+        return [], 0
+    rx, rz = int(m.group(1)), int(m.group(2))
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return [], 0
+    found, unread = [], 0
+    for i in range(min(1024, len(data) // 4)):
+        offset, sectors = int.from_bytes(data[i * 4:i * 4 + 3], "big"), data[i * 4 + 3]
+        start = offset * 4096
+        if not offset or not sectors or start + 5 > len(data):
+            continue
+        length = int.from_bytes(data[start:start + 4], "big")
+        kind, body = data[start + 4], data[start + 5:start + 4 + length]
+        if kind & 0x80:  # too big for the region file, so stored next to it
+            cx, cz = rx * 32 + i % 32, rz * 32 + i // 32
+            try:
+                with open(os.path.join(os.path.dirname(path), f"c.{cx}.{cz}.mcc"), "rb") as f:
+                    body = f.read()
+            except OSError:
+                unread += 1
+                continue
+            kind &= 0x7F
+        try:
+            if kind == 1:
+                raw = gzip.decompress(body)
+            elif kind == 2:
+                raw = zlib.decompress(body)
+            elif kind == 3:
+                raw = body
+            else:  # LZ4 or custom compression: not in the standard library
+                unread += 1
+                continue
+        except (OSError, EOFError, zlib.error):
+            unread += 1
+            continue
+        # Most chunks have no signs at all; skip them without decoding.
+        if not SIGN_BYTES.search(raw):
+            continue
+        try:
+            chunk = read_nbt(raw)
+        except (ValueError, IndexError, struct.error, RecursionError):
+            unread += 1
+            continue
+        before = len(found)
+        entities = chunk.get("block_entities")
+        if entities is None and isinstance(chunk.get("Level"), dict):  # before 1.18
+            entities = chunk["Level"].get("TileEntities")
+        for entity in entities if isinstance(entities, list) else []:
+            # minecraft:sign and minecraft:hanging_sign
+            if not isinstance(entity, dict) or not str(entity.get("id", "")).lower().endswith("sign"):
+                continue
+            lines = sign_lines(entity)
+            if lines is None:
+                continue
+            try:
+                found.append([int(entity["x"]), int(entity["y"]), int(entity["z"]), lines])
+            except (KeyError, TypeError, ValueError):
+                pass
+        # [map] in the chunk but no sign found: likely a save format this
+        # reader doesn't know yet (or the text is in a book or item name).
+        if len(found) == before and MAP_BYTES.search(raw):
+            unread += 1
+    return found, unread
+
+
+def world_signs(name, regions, files, cache_path):
+    """Every [map] sign, rereading only the region files that changed."""
+    try:
+        with open(cache_path, encoding="utf-8") as f:
+            cache = json.load(f)
+    except (OSError, ValueError):
+        cache = {}
+    fresh, unread = {}, 0
+    for region, size, mtime in files:
+        if not region.endswith(".mca"):
+            continue
+        old = cache.get(region)
+        if isinstance(old, list) and len(old) == 3 and old[:2] == [size, mtime]:
+            fresh[region] = old
+        else:
+            signs, missed = region_signs(os.path.join(regions, region))
+            fresh[region] = [size, mtime, signs]
+            unread += missed
+    if unread:
+        log(f"{name}: {unread} chunk(s) couldn't be checked for [map] signs "
+            "(unreadable, LZ4-compressed, or a save format this script doesn't know)")
+    write(cache_path, json.dumps(fresh))
+    return sorted(s for _, _, signs in fresh.values() for s in signs)
+
+
+def marker_sets(signs):
+    markers = {}
+    for x, y, z, lines in signs:
+        markers[f"sign_{x}_{y}_{z}"] = {
+            "type": "poi",
+            "position": {"x": x + 0.5, "y": y + 0.5, "z": z + 0.5},
+            # BlueMap shows the label as text and the detail as HTML.
+            "label": " ".join(lines) or "Sign",
+            "detail": "<br>".join(html.escape(line) for line in lines) or "Sign",
+        }
+    return {"signs": {"label": "Signs", "toggleable": True, "default-hidden": False,
+                      "markers": markers}}
+
+
+def write(path, text):
+    """Write a file only if it changed, so BlueMap and cron see real changes only."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read() == text:
+                return
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(path + ".tmp", path)
+
+
+def config_files(name, level, spawn):
+    """BlueMap's config files, as JSON (BlueMap reads HOCON, which includes JSON).
+    Paths are inside the container: /server is the server folder, read-only;
+    /web is OUT/map/<name>; /bluemap is STATE."""
+    return {
+        "core.conf": {
+            "accept-download": True,
+            "data": "/bluemap/data",
+            "render-thread-count": int(JOBS),
+            "metrics": False,
+            "scan-for-mod-resources": True,
+        },
+        "webapp.conf": {
+            "enabled": True,
+            "webroot": "/web",
+            "update-settings-file": True,
+            "default-to-flat-view": True,
+            # Caddy serves the gzipped tiles as plain files; the viewer unzips them.
+            "client-decompression": True,
+        },
+        "webserver.conf": {"enabled": False, "webroot": "/web"},
+        "storages/file.conf": {"storage-type": "file", "root": "/web/maps", "compression": "gzip"},
+        f"maps/{name}.conf": {
+            "world": f"/server/{level}",
+            "dimension": "minecraft:overworld",
+            "name": name,
+            "start-pos": {"x": spawn[0], "z": spawn[1]},
+            # BlueMap's suggested setting for the overworld: hides caves under the sea floor.
+            "cave-detection-ocean-floor": -5,
+        },
+    }
+
+
+def bluemap(name, jar, server, dest, args):
+    """Run the BlueMap CLI for one server in a throwaway container. True if it
+    worked, False if it failed, None if an earlier run is still going."""
+    box = f"mc-map-{name}"
+    state = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", box],
+                           capture_output=True, text=True)
+    if state.stdout.strip() == "true":
+        log(f"{name}: the last render is still running; skipping")
+        return None
+    if state.returncode == 0:
+        subprocess.run(["docker", "rm", "-f", box], capture_output=True)
+    cmd = [
+        "docker", "run", "--rm", "--name", box,
+        "--cpus", JOBS, "--cpu-shares", "64", "--memory", MEMORY,
+        "-v", f"{STATE}:/bluemap", "-v", f"{server}:/server:ro", "-v", f"{dest}:/web",
+        "-w", f"/bluemap/servers/{name}",
+        IMAGE, "java", "-XX:MaxRAMPercentage=75", "-jar", f"/bluemap/{os.path.basename(jar)}",
+        "-c", f"/bluemap/servers/{name}/config", *args,
+    ]
+    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if result.returncode != 0:
-        log(f"{name}: minedmap failed ({result.returncode})")
-        for line in (result.stderr or result.stdout).strip().splitlines()[-10:]:
+        log(f"{name}: bluemap {' '.join(args)} failed ({result.returncode})")
+        for line in result.stdout.strip().splitlines()[-10:]:
             log(f"  {line}")
         return False
     return True
 
 
+def render(jar, name):
+    server = os.path.join(DATA, name)
+    level = level_name(server)
+    world = os.path.join(server, level)
+    if not os.path.isfile(os.path.join(world, "level.dat")):
+        return True  # no world yet (first start); nothing to draw
+    version, sx, sz = level_info(world)
+    regions = region_dir(world)
+    files = listing(regions, (".mca", ".mcc"))
+
+    home = os.path.join(STATE, "servers", name)
+    dest = os.path.join(OUT, "map", name)
+    if os.path.exists(os.path.join(dest, ".minedmap-version")):
+        log(f"{name}: replacing the MinedMap map with BlueMap")
+        shutil.rmtree(dest)
+    os.makedirs(dest, exist_ok=True)
+
+    markers = marker_sets(world_signs(name, regions, files, os.path.join(home, "signs.json")))
+    configs = config_files(name, level, (sx or 0, sz or 0))
+    for rel, body in configs.items():
+        if rel.startswith("maps/"):
+            body = {**body, "marker-sets": markers}
+        write(os.path.join(home, "config", rel), json.dumps(body, indent=2) + "\n")
+
+    args = []
+    if version:
+        args += ["-v", version]  # textures from the world's own Minecraft version
+    mods = os.path.join(server, "mods")
+    if os.path.isdir(mods):
+        args += ["-n", "/server/mods"]
+
+    stamp_path = os.path.join(home, "stamp.json")
+    try:
+        with open(stamp_path, encoding="utf-8") as f:
+            stamp = json.load(f)
+    except (OSError, ValueError):
+        stamp = {}
+    # Rendering costs a JVM and a texture load even when nothing changed, so
+    # it only runs when the world, its version, the mods or the config do.
+    changed = json.dumps([VERSION, args, configs, files, listing(mods, (".jar",))], sort_keys=True)
+    changed = hashlib.sha256(changed.encode()).hexdigest()
+    new_viewer = not os.path.isfile(os.path.join(dest, "index.html"))
+    if new_viewer or stamp.get("render") != changed:
+        # -g rewrites the viewer files, which a new BlueMap version needs.
+        extra = ["-g"] if stamp.get("bluemap") != VERSION else []
+        result = bluemap(name, jar, server, dest, ["-r", *extra, *args])
+        if result is not True:
+            return result is None
+        stamp.update(render=changed, bluemap=VERSION)
+        write(stamp_path, json.dumps(stamp))
+
+    # Markers come from the map config but aren't part of a render.
+    signs = hashlib.sha256(json.dumps(markers, sort_keys=True).encode()).hexdigest()
+    if new_viewer or stamp.get("markers") != signs:
+        result = bluemap(name, jar, server, dest, ["--markers", *args])
+        if result is not True:
+            return result is None
+        stamp["markers"] = signs
+        write(stamp_path, json.dumps(stamp))
+    return True
+
+
 def main():
-    os.makedirs(TOOLS, exist_ok=True)
-    # The first render of a big world can outlast the 5-minute cron; skip
+    os.makedirs(STATE, exist_ok=True)
+    # The first render of a big world can outlast the cron interval; skip
     # instead of piling up.
-    lock = open(os.path.join(TOOLS, ".lock"), "w")
+    lock = open(os.path.join(STATE, ".lock"), "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         return 0
 
+    if os.path.isdir(OLD_TOOLS):
+        shutil.rmtree(OLD_TOOLS, ignore_errors=True)
+
     try:
-        binary, viewer = install()
+        jar = install()
     except Exception as e:  # network down, bad hash: keep the old maps
-        log(f"ERROR: could not install MinedMap {VERSION}: {e}")
+        log(f"ERROR: could not install BlueMap {VERSION}: {e}")
         return 1
 
     names = sorted(
         d for d in os.listdir(DATA)
         if "." not in d and os.path.isdir(os.path.join(DATA, d))
     ) if os.path.isdir(DATA) else []
-    ok = all([render(binary, viewer, n) for n in names])
+    ok = all([render(jar, n) for n in names])
     return 0 if ok else 1
 
 
