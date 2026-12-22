@@ -30,19 +30,32 @@ on the router).
 
 ## Maps
 
-`bin/mc-map` runs every 5 minutes and draws each world with
-[MinedMap](https://github.com/neocturne/MinedMap) into
-`/var/lib/mc-lan/site/map/<server>/`. The status page links it once the
-first render finishes, which can take several minutes for a big world. Later
-runs redraw only what changed.
+`bin/mc-map` runs every 4 hours (01:37, 05:37, ...) and draws each world with the
+[BlueMap](https://bluemap.bluecolored.de) CLI into
+`/var/lib/mc-lan/site/map/<server>/`. BlueMap runs in a throwaway
+`eclipse-temurin` Java container with the server folder mounted read-only,
+limited to 2 CPUs and 3 GB of memory. The status page links the map once the
+first render finishes, which can take a while for a big world. Later runs
+redraw only what changed, and a world nobody played since the last run is
+skipped without starting Java.
 
-- Only vanilla blocks show. Modded blocks (Create, furniture) are skipped.
+- The map opens top-down. BlueMap's view buttons switch to 3D.
+- Textures come from the Minecraft client of each world's own version, which
+  BlueMap downloads from Mojang once per version. Mod jars in a server's
+  `mods/` folder are read too, so copper shows Create and furniture.
 - A sign whose first line starts with `[map]` becomes a clickable marker.
-- MinedMap is downloaded once to `/var/lib/mc-lan/minedmap/` and checked
-  against the hash in `bin/mc-map`. To upgrade, change `VERSION` and both
-  hashes there (from the GitHub release page). The next run redraws every map.
+- BlueMap is downloaded once to `/var/lib/mc-lan/bluemap/` and checked
+  against the hash in `bin/mc-map`. To upgrade, change `VERSION` and the hash
+  there (from the GitHub release page). The next run refreshes each viewer.
+- BlueMap's config for each server is written to
+  `/var/lib/mc-lan/bluemap/servers/<server>/config/` on every run, so edit
+  `bin/mc-map`, not those files.
+- Want it now (say, right after a big build)? `sudo bin/mc-map`. It only
+  redraws worlds that changed.
 - Map broken or stale? `sudo rm -r /var/lib/mc-lan/site/map/copper` and the
   next run draws it fresh.
+- See what it's doing: `journalctl -t mc-lan | grep mc-map`. A render that's
+  running shows in `docker ps` as `mc-map-<server>`.
 
 ## Version updates (sand, dirt)
 
@@ -68,8 +81,9 @@ version as it starts.
   the backup taken just before (below), and set `VERSION` in `compose.yaml`
   to the last good snapshot and remove its `mc-lan.update` label until
   Mojang fixes it.
-- A new Minecraft version can come out before MinedMap supports it. The map
-  then skips new blocks until `bin/mc-map`'s `VERSION` is bumped.
+- A new Minecraft version can come out before BlueMap supports it. The map
+  then stops updating (or misses new blocks) until `bin/mc-map`'s `VERSION`
+  is bumped to a BlueMap release that does. sand's snapshots hit this first.
 
 Operators: sand's come from `SAND_OPS`, copper's and dirt's from `OPS`, both
 in `.env`. To take operator rights away, also run
