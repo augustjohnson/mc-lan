@@ -98,6 +98,10 @@ Short record of what was chosen and why. Simplicity and reliability win ties.
   importing. Prism has no link that launches an instance or joins a server
   (only the `--launch`/`--server` command-line flags), and Minecraft Java has
   no join link at all, so server addresses get a copy button instead.
+- **A Snooze Champion "award" for the most idle kicks**, in grey with 💤 instead
+  of a trophy. Minecraft keeps no stat for kicks, so it counts the line each
+  kick leaves in the server log. The match needs the name right after the log
+  prefix, so typing the same words in chat can't frame anyone.
 - **Player faces come from their real skins, fetched by the box.**
   `mc-status` asks Mojang's session server for each player's skin (where
   every game client already gets it) at most once a day, cuts out the face

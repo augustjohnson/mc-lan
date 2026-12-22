@@ -7,6 +7,7 @@ For each server folder under MC_DATA (the container has the same name):
   - container state, health and update channel (docker inspect)
   - players online (RCON `list`)
   - world size, and per-player stats from the world's stats/*.json
+  - how many times each player was kicked for idling, from the server logs
   - newest backup on the USB drive
   - a preview of the world map, once bin/mc-map has drawn it
 Adds up each player's stats across every server for the Players section.
@@ -17,6 +18,7 @@ Folders with a dot in the name (like copper.broken during a restore) are ignored
 """
 import base64
 import glob
+import gzip
 import hashlib
 import html
 import json
@@ -43,6 +45,9 @@ SITE_URL = os.environ.get("MC_SITE_URL", "http://mc.lan/")
 
 # Each player's face, cut from their real skin (see load_faces).
 FACES = os.environ.get("MC_FACES", "/var/lib/mc-lan/faces.json")
+
+# Times each player was kicked for idling, per old log file (see idle_kicks).
+KICKS = os.environ.get("MC_KICKS", "/var/lib/mc-lan/kicks.json")
 
 LIST_RE = re.compile(r"There are (\d+) of a max of (\d+) players online:?\s*(.*)")
 
@@ -157,6 +162,67 @@ def player_stats(server_dir, world):
             continue
         rows.append(row)
     return sorted(rows, key=lambda r: r["hours"], reverse=True)
+
+
+# What a server logs when player-idle-timeout kicks someone. Vanilla and
+# NeoForge both log it in English, with the name right after the "]: " that
+# ends the log prefix. Chat comes after "]: <name> ", so typing the same words
+# in chat can't frame anyone.
+IDLE_RE = re.compile(r"\]: (\w{1,16}) lost connection: You have been idle for too long!$")
+# Old logs, gzipped at each restart. NeoForge's debug-N.log.gz repeats the
+# same lines, so it's left out.
+OLD_LOG_RE = re.compile(r"\d{4}-\d{2}-\d{2}-\d+\.log\.gz")
+
+
+def count_idle(lines):
+    kicks = Counter()
+    for line in lines:
+        m = IDLE_RE.search(line.rstrip())
+        if m:
+            kicks[m.group(1).lower()] += 1
+    return kicks
+
+
+def idle_kicks(names):
+    """lowercase name -> times kicked for idling, across every server's logs.
+
+    Old logs never change, so each one is read once and its count kept in
+    KICKS. Only latest.log is read every run.
+    """
+    try:
+        with open(KICKS, encoding="utf-8") as f:
+            cache = json.load(f)
+    except (OSError, ValueError):
+        cache = {}
+    kept, total, changed = {}, Counter(), False
+    for name in names:
+        logs = os.path.join(DATA, name, "logs")
+        try:
+            files = sorted(os.listdir(logs))
+        except OSError:
+            continue
+        for filename in filter(OLD_LOG_RE.fullmatch, files):
+            key = f"{name}/{filename}"
+            if key not in cache:
+                try:
+                    with gzip.open(os.path.join(logs, filename), "rt", encoding="utf-8",
+                                   errors="replace") as f:
+                        cache[key], changed = count_idle(f), True
+                except (OSError, EOFError, zlib.error):
+                    continue  # still being written; try again next run
+            kept[key] = cache[key]
+            total.update(cache[key])
+        try:
+            with open(os.path.join(logs, "latest.log"), encoding="utf-8", errors="replace") as f:
+                total.update(count_idle(f))
+        except OSError:
+            pass
+    if changed or kept.keys() != cache.keys():  # new logs, or old ones deleted
+        tmp = KICKS + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(kept, f)
+        os.replace(tmp, KICKS)
+    return total
 
 
 def last_backup(name):
@@ -369,7 +435,7 @@ def title_for(p):
     return best[2] if p[best[0]] else "Adventurer"
 
 
-def everyone(servers):
+def everyone(servers, kicks):
     """Each player's stats added up across every server, most hours first."""
     playing = {}
     for s in servers:
@@ -397,6 +463,7 @@ def everyone(servers):
         p["favorite"] = max(p["servers"].items(), key=lambda kv: kv[1])
         p["title"] = title_for(p)
         p["playing"] = playing.get(p["name"].lower())
+        p["idle_kicks"] = kicks.get(p["name"].lower(), 0)
     return players
 
 
@@ -823,7 +890,7 @@ def render_player(p, crowns):
         seen = f"Last seen {backup_text(time.time() - p['seen'])} on {e(p['seen_on'])}.lan"
     most = p["used_by"].most_common(1) or p["mined_by"].most_common(1)
     most = f"<li>Most used: <b>{e(nice(most[0][0]))}</b></li>" if most else ""
-    crown = "".join(f'<span class="award">{e(c)}</span>' for c in crowns)
+    crown = "".join(f'<span class="award {kind}">{e(label)}</span>' for label, kind in crowns)
     return f"""
     <article class="card player">
       <div class="who">
@@ -850,7 +917,8 @@ def render_player(p, crowns):
 
 
 def awards(players):
-    """Who leads each record, if there's more than one player to beat."""
+    """Who leads each record, if there's more than one player to beat, as
+    name -> [(label, kind)]. The snooze award is the one nobody wants."""
     if len(players) < 2:
         return {}
     out = {}
@@ -858,7 +926,12 @@ def awards(players):
                        ("jumps", "Bounciest"), ("mined", "Most blocks mined")):
         best = max(players, key=lambda p: p[key])
         if best[key]:
-            out.setdefault(best["name"], []).append(label)
+            out.setdefault(best["name"], []).append((label, ""))
+    sleepy = max(players, key=lambda p: p["idle_kicks"])
+    if sleepy["idle_kicks"]:
+        n = sleepy["idle_kicks"]
+        out.setdefault(sleepy["name"], []).append(
+            (f"Snooze Champion: kicked for idling {n} time{'s' if n != 1 else ''}", "snooze"))
     return out
 
 
@@ -881,9 +954,9 @@ def render_pack(p):
     </li>"""
 
 
-def render(servers, packs):
+def render(servers, packs, kicks):
     e = html.escape
-    players = everyone(servers)
+    players = everyone(servers, kicks)
     crowns = awards(players)
     cards = "".join(render_server(s, packs) for s in servers) or "<p>No servers yet.</p>"
     people = "".join(render_player(p, crowns.get(p["name"], [])) for p in players) \
@@ -899,6 +972,9 @@ def render(servers, packs):
         splashes += [f"{now_playing} playing right now!"] * 3
     if players:
         splashes.append(f"Hi, {players[0]['name']}!")
+    for name, won in crowns.items():
+        if any(kind == "snooze" for _, kind in won):
+            splashes.append(f"Wake up, {name}!")
     updated = datetime.now().strftime("%Y-%m-%d %H:%M")
 
     return f"""<!doctype html>
@@ -1044,6 +1120,8 @@ ol.top li span { flex:1; }
 .award { display:inline-block; margin:0 6px 6px 0; background:var(--gold); color:#3a3000; border:2px solid #b89b00;
   padding:0 6px; font-size:13px; font-weight:700; }
 .award::before { content:"\\1F3C6  "; }
+.award.snooze { background:#d5dbe8; color:#3b4257; border-color:#8a93ab; font-weight:600; }
+.award.snooze::before { content:"\\1F4A4  "; }
 .seen { margin:4px 0 0; color:var(--muted); font-size:14px; }
 .live { color:var(--accent); font-weight:700; }
 .live::before { content:""; display:inline-block; width:9px; height:9px; margin-right:6px; background:#4fd25f;
@@ -1130,7 +1208,7 @@ def main():
     for n in names:
         players.update(usercache(os.path.join(DATA, n)))
     load_faces(players)
-    page = render(servers, publish_packs())
+    page = render(servers, publish_packs(), idle_kicks(names))
     tmp = os.path.join(OUT, "index.html.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(page)
