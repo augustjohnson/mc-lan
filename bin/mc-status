@@ -15,6 +15,7 @@ http://mc.lan/packs/, linking only the newest version of each pack.
 
 Folders with a dot in the name (like copper.broken during a restore) are ignored.
 """
+import base64
 import glob
 import hashlib
 import html
@@ -27,6 +28,7 @@ import shutil
 import struct
 import subprocess
 import time
+import urllib.request
 import zlib
 from collections import Counter
 from datetime import datetime, timezone
@@ -38,6 +40,9 @@ OUT = os.environ.get("MC_SITE", "/var/lib/mc-lan/site")
 REPO = os.environ.get("MC_REPO", "/opt/mc-lan")
 # Used in links when the page can't work out its own address (no JavaScript).
 SITE_URL = os.environ.get("MC_SITE_URL", "http://mc.lan/")
+
+# Each player's face, cut from their real skin (see load_faces).
+FACES = os.environ.get("MC_FACES", "/var/lib/mc-lan/faces.json")
 
 LIST_RE = re.compile(r"There are (\d+) of a max of (\d+) players online:?\s*(.*)")
 
@@ -107,13 +112,17 @@ def dir_size(path):
     return total
 
 
-def player_stats(server_dir, world):
-    names = {}
+def usercache(server_dir):
+    """uuid -> name for everyone who has joined this server."""
     try:
         with open(os.path.join(server_dir, "usercache.json"), encoding="utf-8") as f:
-            names = {e["uuid"]: e["name"] for e in json.load(f)}
+            return {e["uuid"]: e["name"] for e in json.load(f)}
     except (OSError, ValueError, KeyError, TypeError):
-        pass
+        return {}
+
+
+def player_stats(server_dir, world):
+    names = usercache(server_dir)
     rows = []
     # Minecraft 26.1 moved stats/ to players/stats/.
     paths = (glob.glob(os.path.join(server_dir, world, "players", "stats", "*.json"))
@@ -459,9 +468,8 @@ def shade(color, k):
     return "#%02x%02x%02x" % tuple(max(0, min(255, int(v * k))) for v in (r, g, b))
 
 
-def head(name, cls="head"):
-    """A pixel-art face made up from the player's name. (Real skins would
-    mean asking an internet service about every player; this stays home.)"""
+def made_up_face(name):
+    """An 8x8 pixel-art face made up from a name, the same every time."""
     rng = random.Random(int(hashlib.md5(name.lower().encode()).hexdigest(), 16))
     skin, hair, eye = rng.choice(SKIN), rng.choice(HAIR), rng.choice(EYES)
     long_hair, beard, fringe = rng.random() < 0.35, rng.random() < 0.2, rng.randrange(3)
@@ -482,6 +490,159 @@ def head(name, cls="head"):
         for x in range(1, 7):
             grid[7][x] = hair
         grid[6][1] = grid[6][6] = hair
+    return grid
+
+
+def read_png(data):
+    """Decode an 8-bit, non-interlaced PNG into a pixel(x, y) -> (r, g, b, a)."""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not a PNG")
+    pos, idat, palette, trns, ihdr = 8, [], b"", b"", None
+    while pos + 8 <= len(data):
+        n, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + n]
+        pos += 12 + n
+        if kind == b"IHDR":
+            ihdr = struct.unpack(">IIBBBBB", body)
+        elif kind == b"PLTE":
+            palette = body
+        elif kind == b"tRNS":
+            trns = body
+        elif kind == b"IDAT":
+            idat.append(body)
+        elif kind == b"IEND":
+            break
+    w, h, depth, ctype, _, _, interlace = ihdr
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ctype]
+    if depth != 8 or interlace:
+        raise ValueError("unsupported PNG")
+    raw = zlib.decompress(b"".join(idat))
+    stride = w * channels
+    rows, prev = [], bytearray(stride)
+    for y in range(h):
+        start = y * (stride + 1)
+        kind, line = raw[start], bytearray(raw[start + 1:start + 1 + stride])
+        for i in range(stride):  # undo the PNG row filter
+            a = line[i - channels] if i >= channels else 0
+            b = prev[i]
+            c = prev[i - channels] if i >= channels else 0
+            if kind == 1:
+                line[i] = (line[i] + a) & 255
+            elif kind == 2:
+                line[i] = (line[i] + b) & 255
+            elif kind == 3:
+                line[i] = (line[i] + (a + b) // 2) & 255
+            elif kind == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append(line)
+        prev = line
+
+    def pixel(x, y):
+        v = rows[y][x * channels:(x + 1) * channels]
+        if ctype == 6:
+            return tuple(v)
+        if ctype == 2:
+            return (*v, 255)
+        if ctype == 3:
+            i = v[0]
+            return (*palette[3 * i:3 * i + 3], trns[i] if i < len(trns) else 255)
+        if ctype == 4:
+            return (v[0], v[0], v[0], v[1])
+        return (v[0], v[0], v[0], 255)
+    return w, h, pixel
+
+
+def skin_face(png):
+    """The 8x8 front of the head from a skin, with the hat layer on top."""
+    w, h, pixel = read_png(png)
+    if w != 64 or h not in (32, 64):
+        raise ValueError(f"unexpected skin size {w}x{h}")
+    hat = [[pixel(40 + x, 8 + y) for x in range(8)] for y in range(8)]
+    if h == 32 and all(p[3] == 255 for row in hat for p in row):
+        hat = None  # old 64x32 skins often fill the hat solid; the game hides it
+    grid = []
+    for y in range(8):
+        row = []
+        for x in range(8):
+            r, g, b, _ = pixel(8 + x, 8 + y)  # the face itself is always opaque
+            if hat:
+                hr, hg, hb, ha = hat[y][x]
+                r, g, b = ((hv * ha + v * (255 - ha)) // 255 for hv, v in ((hr, r), (hg, g), (hb, b)))
+            row.append("#%02x%02x%02x" % (r, g, b))
+        grid.append(row)
+    return grid
+
+
+PROFILE = "https://sessionserver.mojang.com/session/minecraft/profile/"
+UA = {"User-Agent": "augustjohnson/mc-lan (mc-status)"}
+FACE_DAYS = 1       # look again for a new skin this often
+FACE_RETRY = 3600   # after a failed lookup, wait this long (seconds)
+FACE_LOOKUPS = 10   # most lookups per run, so a crowd can't stall the page
+known_faces = {}    # lowercase name -> face, filled by load_faces()
+
+
+def fetch(url):
+    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=5) as r:
+        return r.status, r.read(1 << 20)
+
+
+def lookup_face(uuid):
+    """The face from a player's current skin, or None if they have none."""
+    status, body = fetch(PROFILE + uuid.replace("-", ""))
+    if status == 204:  # no such Mojang account
+        return None
+    for prop in json.loads(body).get("properties", []):
+        if prop.get("name") == "textures":
+            skin = json.loads(base64.b64decode(prop["value"]))["textures"].get("SKIN")
+            if not skin:
+                return None
+            url = skin["url"].replace("http://", "https://", 1)
+            if not url.startswith("https://textures.minecraft.net/"):
+                raise ValueError(f"unexpected skin URL {url}")
+            return skin_face(fetch(url)[1])
+    return None
+
+
+def load_faces(players):
+    """Fill known_faces from each player's real skin.
+
+    The box asks Mojang (where everyone's game gets skins from) at most once a
+    day per player and keeps the result in FACES, so the page itself never
+    asks the internet for anything. Anyone without a skin, or not looked up
+    yet, gets a made-up face.
+    """
+    try:
+        with open(FACES, encoding="utf-8") as f:
+            cache = json.load(f)
+    except (OSError, ValueError):
+        cache = {}
+    now, lookups, changed = time.time(), 0, False
+    for uuid, name in sorted(players.items()):
+        entry = cache.setdefault(uuid, {"checked": 0, "tried": 0, "face": None})
+        # Only real accounts (version 4 UUIDs); offline-mode ones are made up.
+        due = (uuid[14:15] == "4" and now - entry["checked"] > FACE_DAYS * 86400
+               and now - entry["tried"] > FACE_RETRY)
+        if due and lookups < FACE_LOOKUPS:
+            lookups += 1
+            entry["tried"], changed = now, True
+            try:
+                entry["face"], entry["checked"] = lookup_face(uuid), now
+            except (OSError, ValueError, KeyError, TypeError, zlib.error, struct.error) as err:
+                print(f"mc-status: no skin for {name} yet: {err}")
+        if entry["face"]:
+            known_faces[name.lower()] = entry["face"]
+    if changed:
+        tmp = FACES + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cache, f)
+        os.replace(tmp, FACES)
+
+
+def head(name, cls="head"):
+    """A player's face as pixel art: their real skin if we have it."""
+    grid = known_faces.get(name.lower()) or made_up_face(name)
     rects = "".join(pixel_row(grid[y], y) for y in range(8))
     return (f'<svg class="{cls}" viewBox="0 0 8 8" shape-rendering="crispEdges" '
             f'aria-hidden="true">{rects}</svg>')
@@ -909,7 +1070,12 @@ def main():
         d for d in os.listdir(DATA)
         if "." not in d and os.path.isdir(os.path.join(DATA, d))
     ) if os.path.isdir(DATA) else []
-    page = render([gather(n) for n in names], publish_packs())
+    servers = [gather(n) for n in names]
+    players = {}
+    for n in names:
+        players.update(usercache(os.path.join(DATA, n)))
+    load_faces(players)
+    page = render(servers, publish_packs())
     tmp = os.path.join(OUT, "index.html.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(page)
