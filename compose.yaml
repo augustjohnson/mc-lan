@@ -58,10 +58,12 @@ services:
       - ${MC_DATA:-/srv/mc}/copper:/data
       - ./packs:/packs:ro
 
-  # sand.lan: vanilla, newest snapshot, creative. Everyone in SAND_OPS is an
-  # operator here (gamemode, time, weather, /fill), so it's the place to try
-  # out whatever Mojang shipped this week. bin/mc-update restarts it onto each
-  # new snapshot once nobody is playing. Snapshots only upgrade, never back.
+  # sand.lan: vanilla, newest snapshot, creative, on an empty superflat
+  # world. Everyone in SAND_OPS is an operator here (gamemode, time, weather,
+  # /fill), so it's the place to try out whatever Mojang shipped this week
+  # and to wipe and start over (docs/operations.md). bin/mc-update restarts it
+  # onto each new snapshot once nobody is playing. Snapshots only upgrade,
+  # never back.
   sand:
     image: itzg/minecraft-server:latest
     container_name: sand
@@ -84,11 +86,18 @@ services:
       INIT_MEMORY: 2G
       MAX_MEMORY: 6G
       JVM_XX_OPTS: "-XX:G1PeriodicGCInterval=300000"
-      MOTD: "sand.lan - newest snapshot, creative"
+      MOTD: "sand.lan - newest snapshot, creative flat"
       MODE: creative
-      # Normal, so this week's new mobs actually spawn. Creative players
-      # aren't attacked, and ops can change it with /difficulty.
-      DIFFICULTY: normal
+      # The world: grass on 3 dirt on 59 stone on bedrock, with no villages
+      # or other structures. These only take effect when a world is created,
+      # so changing them means wiping sand (docs/operations.md). The void
+      # biome has no mobs to spawn, not even the animals plains would add as
+      # each chunk generates; peaceful keeps monsters away too. Spawn eggs
+      # and /summon still work, and ops can change /difficulty.
+      LEVEL_TYPE: minecraft:flat
+      GENERATE_STRUCTURES: "false"
+      GENERATOR_SETTINGS: '{"biome":"minecraft:the_void","layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":59},{"block":"minecraft:dirt","height":3},{"block":"minecraft:grass_block","height":1}]}'
+      DIFFICULTY: peaceful
       VIEW_DISTANCE: "10"
       SIMULATION_DISTANCE: "6"
       PLAYER_IDLE_TIMEOUT: "30"
@@ -164,7 +173,7 @@ services:
     environment:
       LAN_ADS: |
         25565 copper.lan - Create & furniture
-        25566 sand.lan - newest snapshot, creative
+        25566 sand.lan - newest snapshot, creative flat
         25567 dirt.lan - survival
     volumes:
       - ./bin/mc-lan-ad:/mc-lan-ad:ro

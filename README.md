@@ -4,7 +4,8 @@ Self-healing Minecraft Java servers for a home LAN. One box, always on,
 no babysitting.
 
 - **copper.lan**: Create, Aeronautics and vanilla-style furniture, creative mode.
-- **sand.lan**: vanilla, the newest snapshot, creative. The kids are operators.
+- **sand.lan**: vanilla, the newest snapshot, creative, on an empty superflat
+  world that gets wiped when the kids want a fresh start. The kids are operators.
 - **dirt.lan**: vanilla, the newest release, survival, with a starter chest.
 - **http://mc.lan**: status page with who's playing, a map preview of each
   world, everyone's stats (hours, favorite server, a title from how they
