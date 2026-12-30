@@ -128,6 +128,30 @@ Replace `copper` and the date with the ones you want.
 
 Delete `copper.broken` once the restored world looks right.
 
+## Wiping sand
+
+sand is meant to be thrown away and started fresh: a new, empty superflat
+world, set up by `LEVEL_TYPE` and `GENERATOR_SETTINGS` in `compose.yaml`
+(which only take effect on a new world, so edit those first to change the
+layers). Everyone's stats are carried over, so the status page keeps their
+hours; inventories and positions aren't. Run these in one go, so the hourly
+reconcile doesn't start sand halfway through:
+
+    bin/mc-backup sand
+    docker compose stop sand
+    mv /srv/mc/sand/world /srv/mc/sand/world.old
+    mkdir -p /srv/mc/sand/world/players
+    cp -a /srv/mc/sand/world.old/players/stats /srv/mc/sand/world/players/
+    docker compose start sand
+    docker logs -f sand    # until "Done", then Ctrl-C
+    docker exec sand rcon-cli gamerule spawn_mobs false
+    rm -r /srv/mc/sand/world.old /var/lib/mc-lan/site/map/sand
+
+The game rule stops wandering traders, the one mob the void biome and
+peaceful don't already keep out. It's saved in the world, so it's needed once
+per wipe. The map is drawn fresh on the next `bin/mc-map` run. To undo a wipe,
+restore the backup it took (above).
+
 ## Adding a server
 
 1. Add a service to `compose.yaml` (copy `copper` for a modpack, `dirt` for

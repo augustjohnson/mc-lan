@@ -55,6 +55,12 @@ Short record of what was chosen and why. Simplicity and reliability win ties.
   Paper builds, and two vanilla servers behind mc-router need no plugins.
   sand follows snapshots (creative, kids are operators, a sandbox for this
   week's features); dirt follows releases (survival, no operators).
+- **sand is an empty superflat, made to be wiped.** Grass over stone, no
+  structures, no mobs: a blank sheet to build on, test this week's blocks,
+  and throw away. Wiping keeps everyone's stats (docs/operations.md). The void
+  biome rather than plains, because plains adds animals as each chunk
+  generates, whatever the game rules say. Mobs from this week's snapshot are
+  still a spawn egg away.
 - **Upgrades wait until a server is empty.** `bin/mc-update` checks Mojang's
   version list every 10 minutes and restarts a server onto a new version only
   when nobody is on it, after backing it up. Kids' launchers update on their
