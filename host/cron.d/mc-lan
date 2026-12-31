@@ -14,8 +14,8 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # way of busy servers, the 03:17 backup and the 04:00 reboot.
 37 1-23/4 * * * root /opt/mc-lan/bin/mc-map 2>&1 | logger -t mc-lan
 
-# Every 10 minutes: move sand and dirt to Mojang's newest snapshot and
-# release, once nobody is playing on them.
+# Every 10 minutes: move dirt to Mojang's newest release, once nobody is
+# playing on it.
 4-59/10 * * * * root /opt/mc-lan/bin/mc-update 2>&1 | logger -t mc-lan
 
 # Nightly: back up worlds to the USB drive (before the 04:00 update reboot).

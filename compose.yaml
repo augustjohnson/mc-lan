@@ -58,18 +58,15 @@ services:
       - ${MC_DATA:-/srv/mc}/copper:/data
       - ./packs:/packs:ro
 
-  # sand.lan: vanilla, newest snapshot, creative, on an empty superflat
-  # world. Everyone in SAND_OPS is an operator here (gamemode, time, weather,
-  # /fill), so it's the place to try out whatever Mojang shipped this week
-  # and to wipe and start over (docs/operations.md). bin/mc-update restarts it
-  # onto each new snapshot once nobody is playing. Snapshots only upgrade,
-  # never back.
+  # sand.lan: copper's modpack on a flat mushroom world, creative. Everyone
+  # in SAND_OPS is an operator here (gamemode, time, weather, /fill), so it's
+  # the place to try out Create machines and to wipe and start over
+  # (docs/operations.md). It uses COPPER_PACK too, so one Prism instance joins
+  # both servers and a new pack version moves both together.
   sand:
-    image: itzg/minecraft-server:latest
+    image: itzg/minecraft-server:java21
     container_name: sand
     restart: unless-stopped
-    labels:
-      mc-lan.update: snapshot
     stop_grace_period: 2m
     # Its own port too, so the LAN games list can join it by bare IP.
     # sand.lan still goes through mc-router on 25565.
@@ -77,26 +74,29 @@ services:
       - "25566:25565"
     environment:
       EULA: "TRUE"
-      TYPE: VANILLA
-      VERSION: SNAPSHOT
-      # Grows to 6G when busy, settles back to about 2G when quiet: a check
-      # every 5 idle minutes hands unused memory back to the box. The server
-      # stays loaded (vanilla pauses the world when empty), so joining is
-      # instant either way.
+      TYPE: MODRINTH
+      MODRINTH_MODPACK: ${COPPER_PACK:?set COPPER_PACK in .env}
+      # Grows to 6G when busy, settles back when quiet: a check every 5 idle
+      # minutes hands unused memory back to the box.
       INIT_MEMORY: 2G
       MAX_MEMORY: 6G
       JVM_XX_OPTS: "-XX:G1PeriodicGCInterval=300000"
-      MOTD: "sand.lan - newest snapshot, creative flat"
+      MOTD: "sand.lan - Create in a flat mushroom world"
       MODE: creative
-      # The world: grass on 3 dirt on 59 stone on bedrock, with no villages
-      # or other structures. These only take effect when a world is created,
-      # so changing them means wiping sand (docs/operations.md). The void
-      # biome has no mobs to spawn, not even the animals plains would add as
-      # each chunk generates; peaceful keeps monsters away too. Spawn eggs
-      # and /summon still work, and ops can change /difficulty.
+      # Its own world folder. The one from sand's vanilla snapshot days is
+      # still in sand/world: 1.21.1 can't open it, so never point LEVEL there.
+      LEVEL: flat
+      # The world: flat mycelium on 3 dirt on 59 stone on bedrock, dotted with
+      # giant mushrooms ("features") so there's something to steer by and fly
+      # past, and ruined portals as rare landmarks (the only structures, so no
+      # villages). These only take effect when a world is created, so changing
+      # them means wiping sand (docs/operations.md). Mushroom fields spawn
+      # mooshrooms and no monsters, and ops can change /difficulty. Wandering
+      # traders ignore all that, so a game rule stops them at every start.
       LEVEL_TYPE: minecraft:flat
-      GENERATE_STRUCTURES: "false"
-      GENERATOR_SETTINGS: '{"biome":"minecraft:the_void","layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":59},{"block":"minecraft:dirt","height":3},{"block":"minecraft:grass_block","height":1}]}'
+      GENERATE_STRUCTURES: "true"
+      GENERATOR_SETTINGS: '{"biome":"minecraft:mushroom_fields","features":true,"lakes":false,"structure_overrides":["minecraft:ruined_portals"],"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":59},{"block":"minecraft:dirt","height":3},{"block":"minecraft:mycelium","height":1}]}'
+      RCON_CMDS_STARTUP: gamerule doTraderSpawning false
       DIFFICULTY: peaceful
       VIEW_DISTANCE: "10"
       SIMULATION_DISTANCE: "6"
@@ -109,6 +109,7 @@ services:
       TZ: ${TZ:-UTC}
     volumes:
       - ${MC_DATA:-/srv/mc}/sand:/data
+      - ./packs:/packs:ro
 
   # dirt.lan: vanilla, newest release, survival. No operator rights for
   # players. Everyone's first join gives them the bonus chest's contents
@@ -173,7 +174,7 @@ services:
     environment:
       LAN_ADS: |
         25565 copper.lan - Create & furniture
-        25566 sand.lan - newest snapshot, creative flat
+        25566 sand.lan - Create in a flat mushroom world
         25567 dirt.lan - survival
     volumes:
       - ./bin/mc-lan-ad:/mc-lan-ad:ro

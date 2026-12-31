@@ -4,8 +4,8 @@ Self-healing Minecraft Java servers for a home LAN. One box, always on,
 no babysitting.
 
 - **copper.lan**: Create, Aeronautics and vanilla-style furniture, creative mode.
-- **sand.lan**: vanilla, the newest snapshot, creative, on an empty superflat
-  world that gets wiped when the kids want a fresh start. The kids are operators.
+- **sand.lan**: copper's modpack, creative, on a flat world of giant
+  mushrooms that gets wiped when the kids want a fresh start. The kids are operators.
 - **dirt.lan**: vanilla, the newest release, survival, with a starter chest.
 - **http://mc.lan**: status page with who's playing, a map preview of each
   world, everyone's stats (hours, favorite server, a title from how they
@@ -29,7 +29,7 @@ The box heals itself at every layer:
 | OS | unattended-upgrades, automatic reboot at 04:00 when needed |
 | Containers | Docker `restart: unless-stopped` |
 | Config | hourly `git pull` and `docker compose up -d` (`bin/mc-reconcile`) |
-| Versions | sand and dirt move to Mojang's newest snapshot and release once nobody's on (`bin/mc-update`) |
+| Versions | dirt moves to Mojang's newest release once nobody's on (`bin/mc-update`) |
 | Worlds | nightly backups to a USB drive (`bin/mc-backup`) |
 
 ## Layout
@@ -41,7 +41,7 @@ bin/mc-reconcile      hourly: pull, sync host files, compose up
 bin/mc-backup         nightly: daily and monthly world backups
 bin/mc-status         every 5 min: writes the http://mc.lan status page
 bin/mc-map            every 4 hours: redraws the world maps (BlueMap)
-bin/mc-update         every 10 min: moves sand and dirt to Mojang's newest version
+bin/mc-update         every 10 min: moves dirt to Mojang's newest release
 bin/mc-pack           by hand, anywhere: builds a versioned .mrpack from a mod list
 bin/mc-lan-ad         always on: lists every server in Minecraft's LAN games list
 host/setup.sh         one-time bootstrap for a fresh Ubuntu box

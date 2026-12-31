@@ -3,7 +3,7 @@
 
 Runs every 10 minutes from /etc/cron.d/mc-lan. Standard library only.
 
-A server opts in with the compose label mc-lan.update: snapshot (sand) or
+A server opts in with the compose label mc-lan.update: snapshot or
 release (dirt), next to VERSION=SNAPSHOT or LATEST for the itzg image. The
 label, not VERSION, decides: the image defaults VERSION to LATEST, so copper
 has it too. The image only picks up a new version when the container
@@ -36,7 +36,7 @@ Each target version is tried once. If the server comes back on something
 else, this logs a warning and waits for the next Mojang version instead of
 restarting in a loop. A restart that fails is retried on the next run.
 
-Servers without the label (copper, pinned by its modpack) are never touched.
+Servers without the label (copper and sand, pinned by their modpack) are never touched.
 """
 import fcntl
 import json

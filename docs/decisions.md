@@ -50,29 +50,30 @@ Short record of what was chosen and why. Simplicity and reliability win ties.
 - **Images update only on `docker compose pull`.** Nothing changes versions
   behind your back.
 
-- **sand and dirt: plain vanilla, one server each, always on Mojang's newest
-  version.** Replaces the Paper and Multiverse plan: snapshots never get
-  Paper builds, and two vanilla servers behind mc-router need no plugins.
-  sand follows snapshots (creative, kids are operators, a sandbox for this
-  week's features); dirt follows releases (survival, no operators).
-- **sand is an empty superflat, made to be wiped.** Grass over stone, no
-  structures, no mobs: a blank sheet to build on, test this week's blocks,
-  and throw away. Wiping keeps everyone's stats (docs/operations.md). The void
-  biome rather than plains, because plains adds animals as each chunk
-  generates, whatever the game rules say. Mobs from this week's snapshot are
-  still a spawn egg away.
+- **dirt: plain vanilla, always on Mojang's newest release.** Replaces the
+  Paper and Multiverse plan: a vanilla server behind mc-router needs no
+  plugins. Survival, no operators.
+- **sand runs copper's modpack.** It followed Mojang's snapshots until
+  December 2026, when the kids wanted a flat world for Create builds more. It
+  reads the same `COPPER_PACK`, so one Prism instance joins both servers and
+  they can't drift apart. Unlike on copper, the kids are operators.
+- **sand is a flat mushroom world, made to be wiped.** Level ground to build
+  on, test machines, and throw away. An empty superflat looked the same in
+  every direction, so the kids couldn't tell where or how fast they were
+  going. Giant mushrooms fix that, and ruined portals are rare landmarks. No
+  villages. Mushroom fields spawn mooshrooms but no monsters. Wiping keeps
+  everyone's stats (docs/operations.md).
 - **Upgrades wait until a server is empty.** `bin/mc-update` checks Mojang's
   version list every 10 minutes and restarts a server onto a new version only
   when nobody is on it, after backing it up. Kids' launchers update on their
   own, so a server that lagged would turn them away; one that restarted mid-game
   would kick them. Each version is tried once, so a bad release can't cause a
   restart loop.
-- **sand and dirt use the image's `latest` tag, pulled by `bin/mc-update`.**
-  New Minecraft versions can need newer Java (26.x needs 25), and `latest`
-  follows what Mojang requires. These two are the exception to "images update
-  only on pull"; copper stays pinned. The pull waits until both are empty,
-  since a newer image makes the hourly `compose up` recreate both. A server
-  that can't start (the usual sign of a Java bump) gets it right away.
+- **dirt uses the image's `latest` tag, pulled by `bin/mc-update`.** New
+  Minecraft versions can need newer Java (26.x needs 25), and `latest` follows
+  what Mojang requires. It's the exception to "images update only on pull";
+  copper and sand stay pinned to Java 21. If dirt can't start (the usual sign
+  of a Java bump) it gets the newest image right away.
 - **Starter chest as a data pack, given once per player.** Servers have no
   bonus chest setting, and one chest at spawn would go to whoever joins first.
   A hidden advancement gives each player the bonus chest's own loot table on
@@ -82,7 +83,7 @@ Short record of what was chosen and why. Simplicity and reliability win ties.
   every kid there.
 - **Idle players are kicked after 30 minutes, on every server.** Vanilla's
   `player-idle-timeout`, no plugin. A client left running overnight would
-  otherwise keep its area loaded and ticking, and on sand and dirt it would
+  otherwise keep its area loaded and ticking, and on dirt it would
   hold back `bin/mc-update`, which waits for an empty server.
 
 ## Backups
@@ -129,7 +130,7 @@ Short record of what was chosen and why. Simplicity and reliability win ties.
   first render), so it runs in a capped container, only when a world has
   changed, and only every 4 hours, so it doesn't compete with two busy
   servers. Server-side maps (squaremap, Dynmap, BlueMap as a mod) would mean
-  Paper or Fabric on sand and dirt, and another mod that can take a server
+  Paper or Fabric on dirt, and another mod that can take a server
   down.
 - **Opens top-down, 3D a click away.** Same first look as before; the 3D view
   is the bonus.

@@ -21,26 +21,28 @@ instance (worlds live on the server, so nothing is lost).
 Players can add client-only extras (shaders, minimaps) to their own instance.
 The server doesn't care.
 
-## sand.lan and dirt.lan
+## sand.lan
 
-Plain vanilla, no pack. They're always on Mojang's newest version, so use the
-official Minecraft Launcher, which updates by itself:
+sand runs copper's modpack, so use the same Prism instance as for copper.lan.
+In Multiplayer it shows under "Scanning for games on your local network". To
+keep it at the top of the list, Add Server and type `sand.lan` once.
 
-- **dirt.lan** (survival): the default "Latest release" installation.
-- **sand.lan** (snapshots, creative): Installations, enable "Snapshots", then
-  New installation with version "Latest snapshot".
+## dirt.lan
 
-Then open Multiplayer. Both show under "Scanning for games on your local
-network". To keep them at the top of the list, Add Server and type
-`sand.lan` or `dirt.lan` once.
+Plain vanilla survival, no pack. It's always on Mojang's newest release, so
+use the official Minecraft Launcher, which updates by itself: the default
+"Latest release" installation.
 
-Prism works too, but doesn't follow new versions: when a new snapshot or
-release comes out, Edit the instance, Version, Change, and pick the newest.
+Then open Multiplayer. It shows under "Scanning for games on your local
+network". To keep it at the top of the list, Add Server and type `dirt.lan`
+once.
 
-New snapshots usually land on Tuesdays. The launcher updates right away; the
-server catches up within 10 minutes of everyone leaving it. Until then a
-player on the new version sees "Outdated server": wait for whoever's on to
-quit, or ask a grown-up.
+Prism works too, but doesn't follow new versions: when a new release comes
+out, Edit the instance, Version, Change, and pick the newest.
+
+The launcher updates right away; the server catches up within 10 minutes of
+everyone leaving it. Until then a player on the new version sees "Outdated
+server": wait for whoever's on to quit, or ask a grown-up.
 
 On dirt, everyone's first visit puts a starter chest's worth of wood, tools
 and food in their inventory. It's once per player.
@@ -66,8 +68,8 @@ starting with `[map]` and it shows on the map within 4 hours.
   with `nslookup copper.lan`.
 - "Incompatible" or "mismatched mods": the instance is on an older pack.
   Import the current one.
-- "Outdated server" on sand or dirt: the launcher got a new version first.
+- "Outdated server" on dirt: the launcher got a new version first.
   The server follows once nobody is on it (see above).
-- "Outdated client" on sand or dirt: update the launcher's installation to
-  the newest snapshot or release.
+- "Outdated client" on dirt: update the launcher's installation to the
+  newest release.
 - "You are not white-listed": add the username to `WHITELIST` in the box's `.env`.

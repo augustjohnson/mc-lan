@@ -62,33 +62,29 @@ skipped without starting Java.
 - See what it's doing: `journalctl -t mc-lan | grep mc-map`. A render that's
   running shows in `docker ps` as `mc-map-<server>`.
 
-## Version updates (sand, dirt)
+## Version updates (dirt)
 
-`bin/mc-update` runs every 10 minutes. When Mojang publishes a new snapshot
-(sand) or release (dirt), it waits until nobody is on that server, backs it
-up (`bin/mc-backup sand`) and restarts it. The server downloads the new
-version as it starts.
+`bin/mc-update` runs every 10 minutes. When Mojang publishes a new release,
+it waits until nobody is on dirt, backs it up (`bin/mc-backup dirt`) and
+restarts it. The server downloads the new version as it starts. copper and
+sand are pinned by their modpack and never touched.
 
-- Players still on it see a log line instead: `sand: X is out; waiting for
+- Players still on it see a log line instead: `dirt: X is out; waiting for
   2 player(s) to leave`. Once they quit, it updates within 10 minutes.
-- sand and dirt share one image. It's pulled fresh only when both are
-  empty, because the hourly reconcile recreates every container still on an
-  older copy, kicking whoever is on it.
-- Update now, players or not: `docker restart sand`. Pulling the image by
-  hand restarts dirt too, within the hour.
+- Update now, players or not: `docker restart dirt`.
 - A server that never finishes starting (crash loop, often a new version
   needing newer Java) gets the newest image and is recreated, once a day:
-  `ERROR: sand: crash-looping` in the log. If that doesn't fix it, check
-  `docker logs sand`.
-- If a server comes back on the old version, the log says `still on ...`
-  and it won't try that version again. Check `docker logs sand`.
-- Snapshots upgrade a world one way only. If one breaks the world, restore
+  `ERROR: dirt: crash-looping` in the log. If that doesn't fix it, check
+  `docker logs dirt`.
+- If it comes back on the old version, the log says `still on ...` and it
+  won't try that version again. Check `docker logs dirt`.
+- Updates upgrade a world one way only. If one breaks the world, restore
   the backup taken just before (below), and set `VERSION` in `compose.yaml`
-  to the last good snapshot and remove its `mc-lan.update` label until
-  Mojang fixes it.
+  to the last good release and remove its `mc-lan.update` label until Mojang
+  fixes it.
 - A new Minecraft version can come out before BlueMap supports it. The map
   then stops updating (or misses new blocks) until `bin/mc-map`'s `VERSION`
-  is bumped to a BlueMap release that does. sand's snapshots hit this first.
+  is bumped to a BlueMap release that does.
 
 Operators: sand's come from `SAND_OPS`, copper's and dirt's from `OPS`, both
 in `.env`. To take operator rights away, also run
@@ -130,27 +126,32 @@ Delete `copper.broken` once the restored world looks right.
 
 ## Wiping sand
 
-sand is meant to be thrown away and started fresh: a new, empty superflat
-world, set up by `LEVEL_TYPE` and `GENERATOR_SETTINGS` in `compose.yaml`
+sand is meant to be thrown away and started fresh: a new flat
+mushroom world, set up by `LEVEL_TYPE` and `GENERATOR_SETTINGS` in `compose.yaml`
 (which only take effect on a new world, so edit those first to change the
-layers). Everyone's stats are carried over, so the status page keeps their
+layers or scenery). Everyone's stats are carried over, so the status page keeps their
 hours; inventories and positions aren't. Run these in one go, so the hourly
 reconcile doesn't start sand halfway through:
 
     bin/mc-backup sand
     docker compose stop sand
-    mv /srv/mc/sand/world /srv/mc/sand/world.old
-    mkdir -p /srv/mc/sand/world/players
-    cp -a /srv/mc/sand/world.old/players/stats /srv/mc/sand/world/players/
+    mv /srv/mc/sand/flat /srv/mc/sand/flat.old
+    mkdir -p /srv/mc/sand/flat
+    cp -a /srv/mc/sand/flat.old/stats /srv/mc/sand/flat/
     docker compose start sand
     docker logs -f sand    # until "Done", then Ctrl-C
-    docker exec sand rcon-cli gamerule spawn_mobs false
-    rm -r /srv/mc/sand/world.old /var/lib/mc-lan/site/map/sand
+    rm -r /srv/mc/sand/flat.old /var/lib/mc-lan/site/map/sand
 
-The game rule stops wandering traders, the one mob the void biome and
-peaceful don't already keep out. It's saved in the world, so it's needed once
-per wipe. The map is drawn fresh on the next `bin/mc-map` run. To undo a wipe,
-restore the backup it took (above).
+The map is drawn fresh on the next `bin/mc-map` run. To undo a wipe, restore
+the backup it took (above).
+
+### The old snapshot world
+
+Until December 2026 sand was vanilla, on Mojang's snapshots. That world is
+still in `/srv/mc/sand/world`, unused, and is included in sand's backups.
+Minecraft 1.21.1 can't open it, but a vanilla server on the newest version
+can (set `LEVEL: world` along with the vanilla settings). Once nobody wants
+it: `rm -r /srv/mc/sand/world`.
 
 ## Adding a server
 
@@ -160,7 +161,7 @@ restore the backup it took (above).
 3. Add a `config domain` entry on OpenWrt (see `openwrt/dhcp.example`).
 4. Pack: add `server = newname.lan` to its mod list so the address is pre-filled.
 5. Always on the newest version? Give it the label `mc-lan.update: snapshot`
-   or `release` (and `VERSION: SNAPSHOT` or `LATEST`), like sand and dirt.
+   or `release` (and `VERSION: SNAPSHOT` or `LATEST`), like dirt.
 6. LAN games list: publish the next free port (`"25568:25565"`) on the new
    service and add a `25568 newname.lan - ...` line to `LAN_ADS` in `lan-ad`.
    A click in that list joins by bare IP and port, with no hostname, so
