@@ -12,6 +12,8 @@ the multiplayer list (`ICON` in `compose.yaml`).
 
 ## copper
 
+Runs on copper.lan and sand.lan, both from `COPPER_PACK`.
+
 Minecraft 1.21.1, NeoForge. Create plus vanilla-style building, kept small:
 about 20 mods instead of the 150 to 380 in off-the-shelf Create packs.
 The list is [copper.txt](copper.txt).
@@ -58,7 +60,8 @@ stopped at 1.20.1.
 3. Test it: Prism, Add Instance, Import, pick the new `.mrpack`, launch, and
    open a singleplayer creative world. The Prism flatpak can only read
    `~/Downloads`, so copy the file there first.
-4. Set `COPPER_PACK` in the box's `.env` to the new file and commit.
+4. Set `COPPER_PACK` in the box's `.env` to the new file and commit. copper and
+   sand both move to it, so both need the same new instance.
 
 Never overwrite an old version (the script refuses); old files are how you
 roll back. Rebuilding picks up mod updates, so a new version can change mods

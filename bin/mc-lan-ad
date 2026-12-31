@@ -18,7 +18,7 @@ mc-router's default). Standard library only.
 LAN_ADS holds one server per line, port first:
 
     LAN_ADS="25565 copper.lan - Create & furniture
-    25566 sand.lan - newest snapshot" bin/mc-lan-ad
+    25566 sand.lan - Create in a flat mushroom world" bin/mc-lan-ad
 """
 import os
 import socket

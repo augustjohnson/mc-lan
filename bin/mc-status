@@ -69,13 +69,18 @@ def container(name):
         info = json.loads(run("docker", "inspect", name))[0]
         state = info["State"]
     except (ValueError, IndexError, KeyError, TypeError):
-        return {"running": False, "health": None, "started": None, "channel": None}
-    labels = (info.get("Config") or {}).get("Labels") or {}
+        return {"running": False, "health": None, "started": None, "channel": None,
+                "pack": None}
+    config = info.get("Config") or {}
+    labels = config.get("Labels") or {}
+    env = dict(v.partition("=")[::2] for v in config.get("Env") or [])
+    pack = PACK_RE.fullmatch(os.path.basename(env.get("MODRINTH_MODPACK", "")))
     return {
         "running": state.get("Running", False),
         "health": (state.get("Health") or {}).get("Status"),
         "started": state.get("StartedAt"),
         "channel": labels.get("mc-lan.update"),  # "snapshot", "release" or None
+        "pack": pack.group(1) if pack else None,  # sand runs the copper pack
     }
 
 
@@ -407,6 +412,7 @@ def gather(name):
         "status": status,
         "online": online,
         "channel": state["channel"],
+        "pack": state["pack"] or name,
         "version": installed_version(server_dir) if state["channel"] else None,
         "uptime": since_iso(state["started"]) if state["running"] else None,
         "size": dir_size(os.path.join(server_dir, world)),
@@ -788,7 +794,7 @@ SPLASHES = [
     "Powered by a box in the closet!",
     "Self-healing!",
     "Kid-tested!",
-    "Snapshot Tuesday!",
+    "Flat is where it's at!",
     "Sand is just tiny rocks!",
     "Dirt cheap!",
     "Also try the map!",
@@ -843,8 +849,8 @@ def render_server(s, packs):
         how = "Minecraft Launcher, latest snapshot"
     elif s["channel"] == "release":
         how = "Minecraft Launcher, latest release"
-    elif any(p["name"] == name for p in packs):
-        how = f'Prism, with the <a href="#packs">{e(name)} pack</a>'
+    elif any(p["name"] == s["pack"] for p in packs):
+        how = f'Prism, with the <a href="#packs">{e(s["pack"])} pack</a>'
     else:
         how = "Minecraft"
     version = f' <span class="ver">{e(s["version"])}</span>' if s["version"] else ""
